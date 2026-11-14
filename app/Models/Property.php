@@ -23,6 +23,9 @@ class Property extends Model
         'open_time',
         'close_time',
         'shifts',
+        'plans',
+        'registration_fee',
+        'day_passes',
         'facilities',
         'description',
     ];
@@ -32,6 +35,9 @@ class Property extends Model
      */
     protected $casts = [
         'shifts' => 'array',
+        'plans' => 'array',
+        'day_passes' => 'array',
+        'registration_fee' => 'float',
         'facilities' => 'array',
     ];
 

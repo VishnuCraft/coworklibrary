@@ -44,7 +44,7 @@ Route::prefix('owner')->group(function () {
             return redirect()->route('customer.bookings');
         }
 
-        return redirect('/#owner');
+        return redirect('/#dash');
     })->name('owner.dashboard');
 
     Route::get('/dashboard', function () {

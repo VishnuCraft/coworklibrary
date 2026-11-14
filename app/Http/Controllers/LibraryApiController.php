@@ -89,6 +89,9 @@ class LibraryApiController extends Controller
                 'facilities' => $prop->facilities ?? ['AC', 'Wi-Fi', 'Locker', 'RO water', 'CCTV'],
                 'desc' => $prop->description ?? '',
                 'shifts' => ! empty($prop->shifts) ? $prop->shifts : $defaultShifts,
+                'plans' => $prop->plans ?? [],
+                'regFee' => (float) ($prop->registration_fee ?? 0),
+                'dayPasses' => $prop->day_passes ?? [],
                 'halls' => $halls,
                 'hue' => $hues[$idx % count($hues)],
             ];
@@ -110,9 +113,14 @@ class LibraryApiController extends Controller
                 'parent' => (string) ($st->parent_phone ?? ''),
                 'exam' => (string) ($st->exam ?? 'General'),
                 'shift' => $st->shift,
+                'planId' => (string) ($st->plan_id ?? ''),
+                'startTime' => (string) ($st->start_time ?? ''),
+                'endTime' => (string) ($st->end_time ?? ''),
                 'hall' => (string) $st->space_id,
                 'seat' => $seatCode,
                 'fee' => (int) $st->monthly_fee,
+                'partBalance' => (float) ($st->part_paid_balance ?? 0),
+                'balanceDue' => $st->balance_due_date ? $st->balance_due_date->format('Y-m-d') : null,
                 'joined' => $st->joined_on ? $st->joined_on->format('Y-m-d') : Carbon::today()->format('Y-m-d'),
                 'paidUntil' => $st->paid_until ? $st->paid_until->format('Y-m-d') : Carbon::today()->format('Y-m-d'),
                 'status' => $st->status ?? 'active',
@@ -129,6 +137,8 @@ class LibraryApiController extends Controller
                 'amount' => (int) $pm->amount,
                 'months' => (int) ($pm->months ?? 1),
                 'mode' => $pm->mode ?? 'UPI',
+                'type' => $pm->payment_type ?? 'full',
+                'balance' => (float) ($pm->balance_remaining ?? 0),
                 'date' => $pm->paid_on ? $pm->paid_on->format('Y-m-d') : Carbon::today()->format('Y-m-d'),
             ];
         }
@@ -420,6 +430,12 @@ class LibraryApiController extends Controller
                     $joinedOn = ! empty($payload['joined']) ? Carbon::parse($payload['joined']) : Carbon::today();
                     $paidUntil = ! empty($payload['paidUntil']) ? Carbon::parse($payload['paidUntil']) : Carbon::today();
 
+                    $planId = $payload['planId'] ?? $payload['plan_id'] ?? null;
+                    $startTime = $payload['startTime'] ?? $payload['start_time'] ?? null;
+                    $endTime = $payload['endTime'] ?? $payload['end_time'] ?? null;
+                    $partBalance = (float) ($payload['partBalance'] ?? $payload['part_paid_balance'] ?? 0);
+                    $balanceDue = ! empty($payload['balanceDue']) ? Carbon::parse($payload['balanceDue']) : null;
+
                     if ($stId > 0 && ($existing = Student::find($stId))) {
                         $existing->update([
                             'name' => $payload['name'] ?? $existing->name,
@@ -427,9 +443,14 @@ class LibraryApiController extends Controller
                             'parent_phone' => $payload['parent'] ?? $existing->parent_phone,
                             'exam' => $payload['exam'] ?? $existing->exam,
                             'shift' => $payload['shift'] ?? $existing->shift,
+                            'plan_id' => $planId ?? $existing->plan_id,
+                            'start_time' => $startTime ?? $existing->start_time,
+                            'end_time' => $endTime ?? $existing->end_time,
                             'space_id' => $hallId > 0 ? $hallId : $existing->space_id,
                             'seat_id' => $seatId ?? $existing->seat_id,
                             'monthly_fee' => $fee,
+                            'part_paid_balance' => $partBalance,
+                            'balance_due_date' => $balanceDue,
                             'joined_on' => $joinedOn,
                             'paid_until' => $paidUntil,
                             'status' => 'active',
@@ -441,11 +462,16 @@ class LibraryApiController extends Controller
                             'space_id' => $hallId,
                             'seat_id' => $seatId,
                             'shift' => $payload['shift'] ?? 'morning',
+                            'plan_id' => $planId,
+                            'start_time' => $startTime,
+                            'end_time' => $endTime,
                             'name' => $payload['name'] ?? '',
                             'phone' => $payload['phone'] ?? '',
                             'parent_phone' => $payload['parent'] ?? null,
                             'exam' => $payload['exam'] ?? null,
                             'monthly_fee' => $fee,
+                            'part_paid_balance' => $partBalance,
+                            'balance_due_date' => $balanceDue,
                             'joined_on' => $joinedOn,
                             'paid_until' => $paidUntil,
                             'status' => 'active',
@@ -453,13 +479,19 @@ class LibraryApiController extends Controller
 
                         if ($paidUntil->greaterThan($joinedOn)) {
                             $months = max(1, (int) round($joinedOn->diffInDays($paidUntil) / 30));
+                            $payDate = ! empty($payload['payment_date'])
+                                ? Carbon::parse($payload['payment_date'])
+                                : ($joinedOn->lessThanOrEqualTo(Carbon::today()) ? $joinedOn : Carbon::today());
+
                             Payment::create([
                                 'student_id' => $newStudent->id,
                                 'property_id' => $propertyId,
                                 'amount' => $fee * $months,
                                 'months' => $months,
                                 'mode' => 'Cash',
-                                'paid_on' => Carbon::today(),
+                                'paid_on' => $payDate,
+                                'payment_type' => 'full',
+                                'balance_remaining' => 0,
                             ]);
                         }
                     }
@@ -467,6 +499,56 @@ class LibraryApiController extends Controller
                     return response()->json([
                         'success' => true,
                         'message' => 'Student record saved',
+                        'data' => $this->buildFullPayload(),
+                    ]);
+
+                case 'delete_student':
+                    $stId = (int) ($payload['id'] ?? 0);
+                    $student = Student::find($stId);
+                    if ($student) {
+                        if ($student->seat) {
+                            $student->seat->update(['status' => 'available']);
+                        }
+                        $student->payments()->delete();
+                        Booking::where('student_id', $student->id)->update(['student_id' => null, 'status' => 'cancelled']);
+                        $student->delete();
+                    }
+
+                    return response()->json([
+                        'success' => true,
+                        'message' => 'Student permanently deleted',
+                        'data' => $this->buildFullPayload(),
+                    ]);
+
+                case 'delete_payment':
+                    $pmId = (int) ($payload['id'] ?? 0);
+                    $payment = Payment::find($pmId);
+                    if ($payment) {
+                        $student = Student::find($payment->student_id);
+                        if ($student) {
+                            $months = (int) ($payment->months ?? 1);
+                            if ($student->paid_until && $months > 0) {
+                                $currentPaidUntil = Carbon::parse($student->paid_until);
+                                $newPaidUntil = $currentPaidUntil->copy()->subMonths($months);
+                                if ($student->joined_on && $newPaidUntil->lessThan($student->joined_on)) {
+                                    $newPaidUntil = $student->joined_on->copy();
+                                }
+                                $student->paid_until = $newPaidUntil;
+                            }
+                            if ($payment->payment_type === 'part' && $payment->balance_remaining > 0) {
+                                $student->part_paid_balance = 0;
+                                $student->balance_due_date = null;
+                            } elseif ($payment->payment_type === 'balance') {
+                                $student->part_paid_balance = $payment->amount;
+                            }
+                            $student->save();
+                        }
+                        $payment->delete();
+                    }
+
+                    return response()->json([
+                        'success' => true,
+                        'message' => 'Payment record deleted',
                         'data' => $this->buildFullPayload(),
                     ]);
 
@@ -497,19 +579,76 @@ class LibraryApiController extends Controller
                     $months = (int) ($payload['months'] ?? 1);
                     $amount = (float) ($payload['amount'] ?? ($student->monthly_fee * $months));
                     $mode = $payload['mode'] ?? 'UPI';
+                    $paidOn = ! empty($payload['date']) ? Carbon::parse($payload['date']) : Carbon::today();
+                    $isPart = ! empty($payload['is_part']);
+                    $balanceDue = (float) ($payload['balance'] ?? 0);
+                    $promiseDate = ! empty($payload['promise_date']) ? Carbon::parse($payload['promise_date']) : null;
+                    $advancePaidUntil = ! empty($payload['advance_paid_until']);
 
-                    Payment::create([
-                        'student_id' => $student->id,
-                        'property_id' => $student->property_id,
-                        'amount' => $amount,
-                        'months' => $months,
-                        'mode' => $mode,
-                        'paid_on' => Carbon::today(),
-                    ]);
+                    if ($isPart) {
+                        Payment::create([
+                            'student_id' => $student->id,
+                            'property_id' => $student->property_id,
+                            'amount' => $amount,
+                            'months' => $months,
+                            'mode' => $mode,
+                            'paid_on' => $paidOn,
+                            'payment_type' => 'part',
+                            'balance_remaining' => $balanceDue,
+                        ]);
 
-                    $currentPaidUntil = $student->paid_until ? Carbon::parse($student->paid_until) : Carbon::today();
-                    $newPaidUntil = $currentPaidUntil->copy()->addMonths($months);
-                    $student->update(['paid_until' => $newPaidUntil]);
+                        $student->part_paid_balance = $balanceDue;
+                        $student->balance_due_date = $promiseDate;
+
+                        if ($advancePaidUntil) {
+                            $currentPaidUntil = $student->paid_until ? Carbon::parse($student->paid_until) : Carbon::today();
+                            $student->paid_until = $currentPaidUntil->copy()->addMonths($months);
+                        }
+                        $student->save();
+                    } elseif ($student->part_paid_balance > 0 && ($amount >= $student->part_paid_balance || ! empty($payload['is_paying_balance']))) {
+                        $remaining = max(0, $student->part_paid_balance - $amount);
+                        Payment::create([
+                            'student_id' => $student->id,
+                            'property_id' => $student->property_id,
+                            'amount' => $amount,
+                            'months' => $months,
+                            'mode' => $mode,
+                            'paid_on' => $paidOn,
+                            'payment_type' => 'balance',
+                            'balance_remaining' => $remaining,
+                        ]);
+
+                        $student->part_paid_balance = $remaining;
+                        if ($remaining <= 0) {
+                            $student->balance_due_date = null;
+                            $currentPaidUntil = $student->paid_until ? Carbon::parse($student->paid_until) : Carbon::today();
+                            $student->paid_until = $currentPaidUntil->copy()->addMonths($months);
+                        } else {
+                            if ($promiseDate) {
+                                $student->balance_due_date = $promiseDate;
+                            }
+                        }
+                        $student->save();
+                    } else {
+                        Payment::create([
+                            'student_id' => $student->id,
+                            'property_id' => $student->property_id,
+                            'amount' => $amount,
+                            'months' => $months,
+                            'mode' => $mode,
+                            'paid_on' => $paidOn,
+                            'payment_type' => 'full',
+                            'balance_remaining' => 0,
+                        ]);
+
+                        $currentPaidUntil = $student->paid_until ? Carbon::parse($student->paid_until) : Carbon::today();
+                        $newPaidUntil = $currentPaidUntil->copy()->addMonths($months);
+                        $student->update([
+                            'paid_until' => $newPaidUntil,
+                            'part_paid_balance' => 0,
+                            'balance_due_date' => null,
+                        ]);
+                    }
 
                     return response()->json([
                         'success' => true,
@@ -524,20 +663,36 @@ class LibraryApiController extends Controller
 
                     $property = ($libId > 0) ? Property::find($libId) : null;
 
+                    $plans = $payload['plans'] ?? null;
+                    $regFee = isset($payload['regFee']) ? (float) $payload['regFee'] : (isset($payload['registration_fee']) ? (float) $payload['registration_fee'] : null);
+                    $dayPasses = $payload['dayPasses'] ?? $payload['day_passes'] ?? null;
+
+                    $libData = [
+                        'name' => $payload['name'] ?? ($property ? $property->name : 'My Study Library'),
+                        'area' => $payload['area'] ?? ($property ? $property->area : ''),
+                        'city' => $payload['city'] ?? ($property ? $property->city : 'Jaipur'),
+                        'address' => $payload['address'] ?? ($property ? $property->address : ''),
+                        'phone' => $payload['phone'] ?? ($property ? $property->phone : ''),
+                        'upi_id' => $payload['upi'] ?? ($property ? $property->upi_id : ''),
+                        'open_time' => $payload['open'] ?? ($property ? $property->open_time : '6:00 AM'),
+                        'close_time' => $payload['close'] ?? ($property ? $property->close_time : '10:00 PM'),
+                        'facilities' => $payload['facilities'] ?? ($property ? $property->facilities : ['AC', 'Wi-Fi', 'Locker', 'RO water', 'CCTV']),
+                        'shifts' => $payload['shifts'] ?? ($property ? $property->shifts : null),
+                        'description' => $payload['desc'] ?? ($property ? $property->description : ''),
+                    ];
+
+                    if ($plans !== null) {
+                        $libData['plans'] = $plans;
+                    }
+                    if ($regFee !== null) {
+                        $libData['registration_fee'] = $regFee;
+                    }
+                    if ($dayPasses !== null) {
+                        $libData['day_passes'] = $dayPasses;
+                    }
+
                     if ($property) {
-                        $property->update([
-                            'name' => $payload['name'] ?? $property->name,
-                            'area' => $payload['area'] ?? $property->area,
-                            'city' => $payload['city'] ?? $property->city,
-                            'address' => $payload['address'] ?? $property->address,
-                            'phone' => $payload['phone'] ?? $property->phone,
-                            'upi_id' => $payload['upi'] ?? $property->upi_id,
-                            'open_time' => $payload['open'] ?? $property->open_time,
-                            'close_time' => $payload['close'] ?? $property->close_time,
-                            'facilities' => $payload['facilities'] ?? $property->facilities,
-                            'shifts' => $payload['shifts'] ?? $property->shifts,
-                            'description' => $payload['desc'] ?? $property->description,
-                        ]);
+                        $property->update($libData);
                     } else {
                         $defaultShifts = [
                             'full' => ['label' => 'Full day', 'time' => '6 AM – 10 PM', 'price' => 1200],

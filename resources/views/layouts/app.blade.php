@@ -65,7 +65,7 @@
                             <span class="text-lg font-bold tracking-tight text-slate-900 flex items-center gap-1.5">
                                 Cowork<span class="text-indigo-600">Library</span>
                             </span>
-                            <span class="block text-[11px] text-slate-500 font-medium">Real-Time Cinema-Style Seat Booking</span>
+                            <span class="block text-[11px] text-slate-500 font-medium">Study seats near you</span>
                         </div>
                     </a>
                 </div>
@@ -134,7 +134,7 @@
 
         <!-- Footer -->
         <footer class="border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
-            CoworkLibrary &bull; Hierarchical Space & Seat Architecture &bull; Laravel + Livewire + Tailwind
+            CoworkLibrary &bull; Study Hall Desks &amp; Fee Manager
         </footer>
 
         @livewireScripts

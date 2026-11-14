@@ -18,7 +18,9 @@ class Student extends Model
         'joined_on' => 'date',
         'paid_until' => 'date',
         'left_on' => 'date',
+        'balance_due_date' => 'date',
         'monthly_fee' => 'float',
+        'part_paid_balance' => 'float',
     ];
 
     public function property(): BelongsTo

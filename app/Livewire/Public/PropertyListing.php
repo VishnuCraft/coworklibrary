@@ -26,9 +26,13 @@ class PropertyListing extends Component
             'is_owner' => Auth::user()->isVendor(),
         ] : null;
 
+        $isOwner = Auth::check() && Auth::user()->isVendor();
+        $initialMode = ($isOwner && request()->query('view') !== 'student') ? 'owner' : 'student';
+
         return view('livewire.public.property-listing', [
             'initialData' => $payload,
             'currentUser' => $currentUser,
+            'initialMode' => $initialMode,
         ]);
     }
 }

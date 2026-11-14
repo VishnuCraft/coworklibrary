@@ -15,6 +15,7 @@ class Payment extends Model
     protected $casts = [
         'paid_on' => 'date',
         'amount' => 'float',
+        'balance_remaining' => 'float',
         'months' => 'integer',
     ];
 
