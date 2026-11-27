@@ -18,6 +18,7 @@ class Booking extends Model
         'seat_id',
         'seat_number',
         'shift',
+        'booking_type',
         'customer_name',
         'customer_phone',
         'parent_phone',

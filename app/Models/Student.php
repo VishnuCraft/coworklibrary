@@ -57,6 +57,9 @@ class Student extends Model
         if ($this->status === 'left') {
             return 'left';
         }
+        if ($this->booking_type === 'single_day') {
+            return $this->days_left < 0 ? 'expired' : 'day_pass';
+        }
 
         $d = $this->days_left;
         if ($d < 0) {
@@ -79,6 +82,9 @@ class Student extends Model
     {
         if ($this->status === 'left') {
             return 0;
+        }
+        if ($this->booking_type === 'single_day') {
+            return (float) ($this->part_paid_balance ?? 0);
         }
 
         $d = $this->days_left;

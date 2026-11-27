@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Collection;
 
 class Seat extends Model
 {
@@ -18,6 +20,7 @@ class Seat extends Model
         'column_index',
         'type',
         'is_walkway',
+        'direction',
         'status',
         'price',
         'notes',
@@ -65,6 +68,29 @@ class Seat extends Model
     }
 
     /**
+     * Get non-left students whose pass is still valid today.
+     *
+     * @return Collection<int, Student>
+     */
+    protected function activeValidStudents()
+    {
+        $today = Carbon::today();
+
+        return $this->students->filter(function ($s) use ($today) {
+            if ($s->status === 'left') {
+                return false;
+            }
+            if ($s->booking_type === 'single_day') {
+                $passDate = $s->paid_until ?? $s->joined_on;
+
+                return $passDate && Carbon::parse($passDate)->greaterThanOrEqualTo($today);
+            }
+
+            return true;
+        });
+    }
+
+    /**
      * Check if seat is free for a given shift.
      * Rule: Free for 'full' only if empty in all shifts.
      * Free for 'morning' if nobody holds 'morning' or 'full'.
@@ -76,7 +102,7 @@ class Seat extends Model
             return false;
         }
 
-        $active = $this->students->filter(fn ($s) => $s->status !== 'left');
+        $active = $this->activeValidStudents();
         if ($shift === 'full') {
             return $active->isEmpty();
         }
@@ -89,7 +115,7 @@ class Seat extends Model
      */
     public function getStudentForShift(string $shift): ?Student
     {
-        $active = $this->students->filter(fn ($s) => $s->status !== 'left');
+        $active = $this->activeValidStudents();
         $exact = $active->firstWhere('shift', $shift);
         if ($exact) {
             return $exact;

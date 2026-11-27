@@ -55,10 +55,24 @@ class LibraryApiController extends Controller
             foreach ($prop->spaces as $space) {
                 $rows = [];
                 foreach ($space->seatRows as $row) {
+                    $rowDir = in_array($row->direction ?? 'N', ['N', 'E', 'S', 'W'], true) ? $row->direction : 'N';
+                    $dirs = [];
+                    $aisleCol = null;
+                    foreach ($row->seats as $seat) {
+                        if ($seat->is_walkway && $aisleCol === null) {
+                            $aisleCol = (int) $seat->column_index;
+                        }
+                        $seatDir = in_array($seat->direction ?? $rowDir, ['N', 'E', 'S', 'W'], true) ? $seat->direction : $rowDir;
+                        if ($seatDir !== $rowDir) {
+                            $dirs[(string) $seat->column_index] = $seatDir;
+                        }
+                    }
                     $rows[] = [
                         'id' => (string) $row->id,
                         'n' => (int) $row->total_columns,
-                        'aisle' => (int) ($space->aisle_position ?? 5),
+                        'aisle' => $aisleCol ?? (int) ($space->aisle_position ?? 5),
+                        'dir' => $rowDir,
+                        'dirs' => (object) $dirs,
                     ];
                 }
                 $halls[] = [
@@ -113,6 +127,7 @@ class LibraryApiController extends Controller
                 'parent' => (string) ($st->parent_phone ?? ''),
                 'exam' => (string) ($st->exam ?? 'General'),
                 'shift' => $st->shift,
+                'bookingType' => (string) ($st->booking_type ?? 'monthly'),
                 'planId' => (string) ($st->plan_id ?? ''),
                 'startTime' => (string) ($st->start_time ?? ''),
                 'endTime' => (string) ($st->end_time ?? ''),
@@ -159,6 +174,8 @@ class LibraryApiController extends Controller
                 'parent' => (string) ($bk->parent_phone ?? ''),
                 'exam' => (string) ($bk->exam ?? 'Competitive'),
                 'shift' => (string) ($bk->shift ?? 'morning'),
+                'bookingType' => (string) ($bk->booking_type ?? 'monthly'),
+                'fee' => (float) ($bk->monthly_price ?? 700),
                 'hall' => (string) ($bk->space_id ?? ''),
                 'seat' => $seatCode,
                 'start' => $bk->start_date ? $bk->start_date->format('Y-m-d') : Carbon::today()->format('Y-m-d'),
@@ -194,6 +211,8 @@ class LibraryApiController extends Controller
                     'parent' => (string) ($bk->parent_phone ?? ''),
                     'exam' => (string) ($bk->exam ?? 'Competitive'),
                     'shift' => (string) ($bk->shift ?? 'morning'),
+                    'bookingType' => (string) ($bk->booking_type ?? 'monthly'),
+                    'fee' => (float) ($bk->monthly_price ?? 700),
                     'hall' => (string) ($bk->space_id ?? ''),
                     'seat' => $seatCode,
                     'start' => $bk->start_date ? $bk->start_date->format('Y-m-d') : Carbon::today()->format('Y-m-d'),
@@ -264,6 +283,10 @@ class LibraryApiController extends Controller
                         }
                     }
 
+                    $bookingType = ($payload['bookingType'] ?? $payload['booking_type'] ?? 'monthly') === 'single_day'
+                        ? 'single_day'
+                        : 'monthly';
+
                     $booking = Booking::create([
                         'property_id' => $libId,
                         'space_id' => $hallId,
@@ -271,6 +294,7 @@ class LibraryApiController extends Controller
                         'seat_number' => $seatNumber,
                         'user_id' => auth()->id() ?? (int) ($payload['user_id'] ?? 1),
                         'shift' => $payload['shift'] ?? 'morning',
+                        'booking_type' => $bookingType,
                         'customer_name' => $payload['name'] ?? '',
                         'customer_phone' => $payload['phone'] ?? '',
                         'parent_phone' => $payload['parent'] ?? null,
@@ -331,10 +355,17 @@ class LibraryApiController extends Controller
                         }
                     }
 
+                    $bookingType = ($payload['bookingType'] ?? $payload['booking_type'] ?? $booking->booking_type ?? 'monthly') === 'single_day'
+                        ? 'single_day'
+                        : 'monthly';
                     $fee = (float) ($payload['fee'] ?? ($booking->monthly_price ?? 700));
                     $startDate = ! empty($payload['start']) ? Carbon::parse($payload['start']) : ($booking->start_date ?? Carbon::today());
                     $isPaid = ! empty($payload['paid']);
-                    $paidUntil = $isPaid ? $startDate->copy()->addMonth() : $startDate->copy();
+                    if ($bookingType === 'single_day') {
+                        $paidUntil = $startDate->copy();
+                    } else {
+                        $paidUntil = $isPaid ? $startDate->copy()->addMonth() : $startDate->copy();
+                    }
 
                     if ($foundSeat) {
                         $foundSeat->update(['status' => 'occupied']);
@@ -346,6 +377,7 @@ class LibraryApiController extends Controller
                         'space_id' => $hallId,
                         'seat_id' => $seatId,
                         'shift' => $booking->shift ?? 'morning',
+                        'booking_type' => $bookingType,
                         'name' => $booking->customer_name ?? 'Student',
                         'phone' => $booking->customer_phone ?? '',
                         'parent_phone' => $booking->parent_phone,
@@ -361,7 +393,8 @@ class LibraryApiController extends Controller
                             'student_id' => $student->id,
                             'property_id' => $booking->property_id,
                             'amount' => $fee,
-                            'months' => 1,
+                            'months' => $bookingType === 'single_day' ? 0 : 1,
+                            'payment_type' => $bookingType === 'single_day' ? 'day_pass' : 'full',
                             'mode' => 'Cash',
                             'paid_on' => Carbon::today(),
                         ]);
@@ -430,6 +463,9 @@ class LibraryApiController extends Controller
                     $joinedOn = ! empty($payload['joined']) ? Carbon::parse($payload['joined']) : Carbon::today();
                     $paidUntil = ! empty($payload['paidUntil']) ? Carbon::parse($payload['paidUntil']) : Carbon::today();
 
+                    $bookingType = ($payload['bookingType'] ?? $payload['booking_type'] ?? 'monthly') === 'single_day'
+                        ? 'single_day'
+                        : 'monthly';
                     $planId = $payload['planId'] ?? $payload['plan_id'] ?? null;
                     $startTime = $payload['startTime'] ?? $payload['start_time'] ?? null;
                     $endTime = $payload['endTime'] ?? $payload['end_time'] ?? null;
@@ -443,6 +479,7 @@ class LibraryApiController extends Controller
                             'parent_phone' => $payload['parent'] ?? $existing->parent_phone,
                             'exam' => $payload['exam'] ?? $existing->exam,
                             'shift' => $payload['shift'] ?? $existing->shift,
+                            'booking_type' => $bookingType,
                             'plan_id' => $planId ?? $existing->plan_id,
                             'start_time' => $startTime ?? $existing->start_time,
                             'end_time' => $endTime ?? $existing->end_time,
@@ -462,6 +499,7 @@ class LibraryApiController extends Controller
                             'space_id' => $hallId,
                             'seat_id' => $seatId,
                             'shift' => $payload['shift'] ?? 'morning',
+                            'booking_type' => $bookingType,
                             'plan_id' => $planId,
                             'start_time' => $startTime,
                             'end_time' => $endTime,
@@ -477,7 +515,20 @@ class LibraryApiController extends Controller
                             'status' => 'active',
                         ]);
 
-                        if ($paidUntil->greaterThan($joinedOn)) {
+                        if ($bookingType === 'single_day') {
+                            if (! empty($payload['record_day_pass_payment'])) {
+                                Payment::create([
+                                    'student_id' => $newStudent->id,
+                                    'property_id' => $propertyId,
+                                    'amount' => $fee,
+                                    'months' => 0,
+                                    'mode' => $payload['payment_mode'] ?? 'Cash',
+                                    'paid_on' => ! empty($payload['payment_date']) ? Carbon::parse($payload['payment_date']) : Carbon::today(),
+                                    'payment_type' => 'day_pass',
+                                    'balance_remaining' => 0,
+                                ]);
+                            }
+                        } elseif ($paidUntil->greaterThan($joinedOn)) {
                             $months = max(1, (int) round($joinedOn->diffInDays($paidUntil) / 30));
                             $payDate = ! empty($payload['payment_date'])
                                 ? Carbon::parse($payload['payment_date'])
@@ -807,10 +858,13 @@ class LibraryApiController extends Controller
 
                     // Update rows & seats
                     $letterArr = range('A', 'Z');
+                    $validDirections = ['N', 'E', 'S', 'W'];
                     foreach ($rows as $rIdx => $rData) {
                         $label = 'Row '.($letterArr[$rIdx] ?? ($rIdx + 1));
                         $colCount = (int) ($rData['n'] ?? 10);
-                        $aisle = (int) ($rData['aisle'] ?? 5);
+                        $aisle = (int) ($rData['aisle'] ?? 0);
+                        $rowDir = in_array($rData['dir'] ?? 'N', $validDirections, true) ? $rData['dir'] : 'N';
+                        $seatDirs = is_array($rData['dirs'] ?? null) ? $rData['dirs'] : [];
 
                         $rowId = (int) ($rData['id'] ?? 0);
                         $row = SeatRow::find($rowId);
@@ -821,20 +875,28 @@ class LibraryApiController extends Controller
                                 'row_label' => $label,
                                 'row_order' => $rIdx + 1,
                                 'total_columns' => $colCount,
+                                'direction' => $rowDir,
                             ]);
                         } else {
-                            $row->update(['total_columns' => $colCount]);
+                            $row->update([
+                                'row_order' => $rIdx + 1,
+                                'total_columns' => $colCount,
+                                'direction' => $rowDir,
+                            ]);
                         }
 
                         for ($c = 1; $c <= $colCount; $c++) {
-                            Seat::firstOrCreate(
+                            $colKey = (string) $c;
+                            $dir = in_array($seatDirs[$colKey] ?? $rowDir, $validDirections, true)
+                                ? ($seatDirs[$colKey] ?? $rowDir)
+                                : $rowDir;
+                            Seat::updateOrCreate(
                                 ['space_id' => $space->id, 'seat_row_id' => $row->id, 'column_index' => $c],
                                 [
                                     'seat_number' => ($letterArr[$rIdx] ?? 'R').$c,
                                     'type' => 'seat',
-                                    'is_walkway' => ($c === $aisle),
-                                    'status' => 'available',
-                                    'price' => 700.00,
+                                    'is_walkway' => ($aisle > 0 && $c === $aisle),
+                                    'direction' => $dir,
                                 ]
                             );
                         }
@@ -843,6 +905,29 @@ class LibraryApiController extends Controller
                     return response()->json([
                         'success' => true,
                         'message' => 'Hall layout updated',
+                        'data' => $this->buildFullPayload(),
+                    ]);
+
+                case 'save_seat_direction':
+                    $seatStr = (string) ($payload['seat'] ?? '');
+                    $dir = in_array($payload['direction'] ?? 'N', ['N', 'E', 'S', 'W'], true)
+                        ? $payload['direction']
+                        : 'N';
+                    if (str_contains($seatStr, ':')) {
+                        $parts = explode(':', $seatStr);
+                        $rowId = (int) $parts[0];
+                        $col = (int) $parts[1];
+                        $seat = Seat::where('seat_row_id', $rowId)
+                            ->where('column_index', $col)
+                            ->first();
+                        if ($seat) {
+                            $seat->update(['direction' => $dir]);
+                        }
+                    }
+
+                    return response()->json([
+                        'success' => true,
+                        'message' => 'Seat direction updated',
                         'data' => $this->buildFullPayload(),
                     ]);
 

@@ -2725,3 +2725,188 @@ button.li:hover {
 .delbtn:hover {
   background: #FEE2E2;
 }
+
+/* Seat Direction Indicator & Builder Rotate */
+.seat .snum {
+  position: relative;
+  z-index: 1;
+  line-height: 1;
+}
+
+.seat .sdir {
+  position: absolute;
+  font-size: 7px;
+  line-height: 1;
+  color: var(--brand-ink, #3730A3);
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.seat.sel .sdir,
+.seat.pick .sdir {
+  color: #ffffff;
+  opacity: 0.95;
+}
+
+.seat.taken .sdir {
+  color: #64748B;
+  opacity: 0.65;
+}
+
+.seat .sdir.d-N {
+  top: 1.5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.seat .sdir.d-E {
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.seat .sdir.d-S {
+  bottom: 1.5px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.seat .sdir.d-W {
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.seat.builder-seat {
+  cursor: pointer;
+}
+
+.seat.builder-seat:hover {
+  border-color: var(--brand) !important;
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.25);
+}
+
+/* Single Day / Monthly Duration Switcher */
+.dur-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 8px 10px;
+}
+
+.dur-pills {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dur-btn {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: #F8FAFC;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  transition: all 0.15s ease;
+  min-width: 0;
+}
+
+.dur-btn small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink2);
+}
+
+.dur-btn[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand-ink);
+  box-shadow: 0 2px 6px rgba(79, 70, 229, 0.14);
+}
+
+.dur-btn[aria-pressed="true"] small {
+  color: var(--brand-ink);
+}
+
+.dur-date-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.dur-date-wrap label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
+.dur-date-wrap .in {
+  width: auto;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .dur-bar {
+    padding: 8px;
+  }
+  .dur-pills {
+    width: 100%;
+  }
+  .dur-btn {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .dur-date-wrap {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 6px;
+    border-top: 1px solid var(--line2);
+  }
+}
+
+/* Seat Direction Picker in Owner Sheet */
+.dir-picker-box {
+  margin-top: 14px;
+  padding: 12px;
+  background: #F8FAFC;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+}
+
+.dir-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dir-pills .chip {
+  justify-content: center;
+  text-align: center;
+  padding: 7px 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+@media (max-width: 480px) {
+  .dir-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

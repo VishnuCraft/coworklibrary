@@ -17,6 +17,7 @@ class SeatRow extends Model
         'row_label',
         'row_order',
         'total_columns',
+        'direction',
     ];
 
     /**

@@ -6,6 +6,13 @@ var MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"
 var MONF=["January","February","March","April","May","June","July","August","September","October","November","December"];
 var EXAMS=["UPSC","RAS","SSC","Banking","REET","Patwari","NEET","JEE","CA","CLAT","College","Other"];
 var FACS=["AC","Wi-Fi","Locker","RO water","CCTV","Power backup","Parking","Girls-only section","Discussion room","Newspapers"];
+var DIR_META={
+  N:{code:"N",arrow:"↑",tri:"▲",label:"North (Front)",short:"North ↑"},
+  E:{code:"E",arrow:"→",tri:"▶",label:"East (Right)",short:"East →"},
+  S:{code:"S",arrow:"↓",tri:"▼",label:"South (Back)",short:"South ↓"},
+  W:{code:"W",arrow:"←",tri:"◀",label:"West (Left)",short:"West ←"}
+};
+var DIR_ORDER=["N","E","S","W"];
 
 /* ---------- utils ---------- */
 
@@ -130,6 +137,48 @@ function planById(L, planId) {
   return plans[0] || null;
 }
 
+function dayPassPrice(L) {
+  if (L && L.dayPasses && Number(L.dayPasses["1"]) > 0) {
+    return Number(L.dayPasses["1"]);
+  }
+  return 80;
+}
+
+function seatDir(row, col) {
+  if (!row) return "N";
+  var d = (row.dirs && row.dirs[String(col)]) || row.dir || "N";
+  return DIR_META[d] ? d : "N";
+}
+
+function seatDirMeta(h, sid) {
+  if (!h || !h.rows || !sid) return DIR_META.N;
+  var parts = String(sid).split(":");
+  var rid = parts[0], col = parts[1];
+  for (var i = 0; i < h.rows.length; i++) {
+    if (String(h.rows[i].id) === String(rid)) {
+      return DIR_META[seatDir(h.rows[i], col)] || DIR_META.N;
+    }
+  }
+  return DIR_META.N;
+}
+
+function studentOccupiesOnDate(st, forDate) {
+  if (!st || st.status === "left") return false;
+  if (st.bookingType === "single_day") {
+    var d = forDate || today();
+    var passDate = st.paidUntil || st.joined;
+    return st.joined <= d && d <= passDate;
+  }
+  return true;
+}
+
+function isFeeDue(st) {
+  if (!st || st.status === "left") return false;
+  if (st.partBalance && st.partBalance > 0) return true;
+  if (st.bookingType === "single_day") return false;
+  return daysLeft(st) <= 0;
+}
+
 function getStudentTime(st, L) {
   if (st.startTime && st.endTime) {
     return { start: st.startTime, end: st.endTime, text: st.startTime + " – " + st.endTime };
@@ -219,6 +268,8 @@ var ui={
   libId: null,
   pubHall: null,
   pubShift: "morning",
+  pubDuration: "monthly",
+  pubDate: today(),
   pubSeat: null,
   sent: null,
   page: "dash",
@@ -283,16 +334,19 @@ function active(targetLib){
   return (S&&S.students?S.students:[]).filter(function(s){return s.status!=="left"&&(!targetId||!s.libId||String(s.libId)===targetId)});
 }
 
-function occ(L,hid,sid,exceptId){
+function occ(L,hid,sid,exceptId,forDate){
+  var targetDate = forDate || today();
   var stus = active(L).filter(function(s){
     var matchLib = s.libId ? (String(s.libId) === String(L.id)) : (String(L.id) === String(S.ownerLibId));
-    return matchLib && String(s.hall) === String(hid) && String(s.seat) === String(sid) && s.id !== exceptId;
+    return matchLib && String(s.hall) === String(hid) && String(s.seat) === String(sid) && s.id !== exceptId && studentOccupiesOnDate(s, targetDate);
   });
   if(stus.length > 0){
     return stus.map(function(s){ return {shift: s.shift, st: s}; });
   }
   var approved = (S.requests || []).filter(function(r){
-    return r.status === "approved" && String(r.libId) === String(L.id) && String(r.hall) === String(hid) && String(r.seat) === String(sid);
+    if(r.status !== "approved" || String(r.libId) !== String(L.id) || String(r.hall) !== String(hid) || String(r.seat) !== String(sid)) return false;
+    if(r.bookingType === "single_day") return r.start === targetDate;
+    return true;
   });
   if(approved.length > 0){
     return approved.map(function(r){ return {shift: r.shift}; });
@@ -304,8 +358,8 @@ function occ(L,hid,sid,exceptId){
   });
 }
 
-function seatFreeForInterval(L, hid, sid, newStart, newEnd, exceptId) {
-  var occs = occ(L, hid, sid, exceptId);
+function seatFreeForInterval(L, hid, sid, newStart, newEnd, exceptId, forDate) {
+  var occs = occ(L, hid, sid, exceptId, forDate);
   var plans = ensurePlans(L);
   for (var i = 0; i < occs.length; i++) {
     var o = occs[i];
@@ -329,8 +383,8 @@ function seatFreeForInterval(L, hid, sid, newStart, newEnd, exceptId) {
   return true;
 }
 
-function seatFreeAtHour(L, hid, sid, hourMins) {
-  var occs = occ(L, hid, sid);
+function seatFreeAtHour(L, hid, sid, hourMins, forDate) {
+  var occs = occ(L, hid, sid, null, forDate);
   var plans = ensurePlans(L);
   for (var i = 0; i < occs.length; i++) {
     var o = occs[i];
@@ -354,14 +408,14 @@ function seatFreeAtHour(L, hid, sid, hourMins) {
   return true;
 }
 
-function seatFree(L,hid,sid,shiftOrTime,exceptId){
+function seatFree(L,hid,sid,shiftOrTime,exceptId,forDate){
   if (typeof shiftOrTime === "number") {
-    return seatFreeAtHour(L, hid, sid, shiftOrTime);
+    return seatFreeAtHour(L, hid, sid, shiftOrTime, forDate);
   }
   if (shiftOrTime && shiftOrTime.start && shiftOrTime.end) {
-    return seatFreeForInterval(L, hid, sid, shiftOrTime.start, shiftOrTime.end, exceptId);
+    return seatFreeForInterval(L, hid, sid, shiftOrTime.start, shiftOrTime.end, exceptId, forDate);
   }
-  var o=occ(L,hid,sid,exceptId);
+  var o=occ(L,hid,sid,exceptId,forDate);
   if(shiftOrTime==="full")return o.length===0;
   return !o.some(function(x){return x.shift===shiftOrTime||x.shift==="full"});
 }
@@ -380,6 +434,9 @@ function daysLeft(st){return diff(st.paidUntil,today())}
 function dueStage(st){
   if(st.status==="left")return "left";
   if(st.partBalance && st.partBalance > 0) return "over";
+  if(st.bookingType==="single_day"){
+    return daysLeft(st)<0?"expired":"day_pass";
+  }
   var d=daysLeft(st);
   if(d<0)return "over";
   if(d===0)return "today";
@@ -391,6 +448,7 @@ function dueStage(st){
 function pending(st){
   if(st.status==="left")return 0;
   if(st.partBalance && st.partBalance > 0) return st.partBalance;
+  if(st.bookingType==="single_day")return 0;
   var d=daysLeft(st);
   if(d>0)return 0;
   var cycles=d<0?Math.floor((-d)/30)+1:1;
@@ -403,6 +461,11 @@ function statusOf(st){
     return {t:"Part paid · "+rs(st.partBalance)+" due", c:"part", isPart:true};
   }
   var d=daysLeft(st);
+  if(st.bookingType==="single_day"){
+    if(d<0)return {t:"Day Pass ended · "+fmt(st.paidUntil),c:"neutral"};
+    if(d===0)return {t:"1-Day Pass · Today",c:"brand"};
+    return {t:"1-Day Pass · "+fmt(st.paidUntil),c:"ok"};
+  }
   if(d<0)return {t:"Overdue "+(-d)+(d===-1?" day":" days"),c:"over"};
   if(d===0)return {t:"Due today",c:"over"};
   if(d<=7)return {t:"Due in "+d+(d===1?" day":" days"),c:"soon"};
@@ -592,7 +655,7 @@ function libCard(L){
       '<div class="shiftrow">'+(planList || '')+'</div>'+
       '<div class="facs">'+L.facilities.filter(function(f){return f!=="AC"}).slice(0,4).map(function(f){return '<span>'+esc(f)+'</span>'}).join("")+'</div>'+
       '<div class="foot">'+
-        '<span class="muted small">From '+rs(minPrice(L))+'/mo</span>'+
+        '<span class="muted small">From '+rs(minPrice(L))+'/mo · <b>'+rs(dayPassPrice(L))+'/day</b></span>'+
         '<button class="btn" data-act="openLib" data-v="'+L.id+'">View seats</button>'+
       '</div>'+
     '</div>'+
@@ -603,10 +666,25 @@ function libDetail(L){
   var ac=L.facilities.indexOf("AC")>=0;
   if(!hallOf(L,ui.pubHall))ui.pubHall=L.halls[0]?L.halls[0].id:null;
   var h=hallOf(L,ui.pubHall);
-  var free=h?seatsOf(h).filter(function(s){return seatFree(L,h.id,s.id,ui.pubShift)}).length:0;
+  var isSingleDay = ui.pubDuration === "single_day";
+  var targetDate = isSingleDay ? (ui.pubDate || today()) : today();
+  var free=h?seatsOf(h).filter(function(s){return seatFree(L,h.id,s.id,ui.pubShift,null,targetDate)}).length:0;
   var halls=L.halls.length>1?'<div class="tabs" role="tablist" aria-label="Hall">'+L.halls.map(function(x){return '<button role="tab" data-act="pubHall" data-v="'+x.id+'" aria-selected="'+(ui.pubHall===x.id)+'">'+esc(x.name)+(x.ac?" · AC":"")+'</button>'}).join("")+'</div>':'';
   var sel=ui.pubSeat&&ui.pubSeat.s&&String(ui.pubSeat.lib)===String(L.id);
   var plans = ensurePlans(L);
+  var dayFee = dayPassPrice(L);
+
+  var durBar = '<div class="dur-bar">' +
+    '<div class="dur-pills" role="group" aria-label="Booking duration">' +
+      '<button type="button" class="dur-btn" data-act="pubDuration" data-v="monthly" aria-pressed="'+(!isSingleDay)+'">' +
+        '<span>📅 Monthly Plan</span><small>From '+rs(minPrice(L))+'/mo</small>' +
+      '</button>' +
+      '<button type="button" class="dur-btn" data-act="pubDuration" data-v="single_day" aria-pressed="'+isSingleDay+'">' +
+        '<span>⚡ Single Day Pass</span><small>'+rs(dayFee)+' / day</small>' +
+      '</button>' +
+    '</div>' +
+    (isSingleDay ? '<div class="dur-date-wrap"><label for="pub_date">Pass date:</label><input type="date" id="pub_date" class="in sm" value="'+esc(targetDate)+'" min="'+esc(today())+'"></div>' : '') +
+  '</div>';
 
   return '<div class="wrap">' +
   '<div style="margin:8px 0"><button class="back" data-act="backList">'+I.back+'All libraries</button></div>' +
@@ -625,12 +703,14 @@ function libDetail(L){
   '</div>' +
   '<div class="dlayout"><div style="display:flex;flex-direction:column;gap:18px;min-width:0">'+
   halls+
+  durBar+
   '<div class="tabs3" role="tablist" aria-label="Shift">'+plans.map(function(pl){
     var k = pl.id.indexOf("evening")>=0?"evening":pl.id.indexOf("full")>=0?"full":"morning";
-    return '<button role="tab" data-act="pubShift" data-v="'+k+'" aria-selected="'+(ui.pubShift===k)+'"><i class="sdot '+k+'"></i>'+esc(pl.name)+' · '+rs(pl.monthlyPrice)+'</button>';
+    var priceLabel = isSingleDay ? (rs(dayFee)+'/day') : rs(pl.monthlyPrice);
+    return '<button role="tab" data-act="pubShift" data-v="'+k+'" aria-selected="'+(ui.pubShift===k)+'"><i class="sdot '+k+'"></i>'+esc(pl.name)+' · '+priceLabel+'</button>';
   }).join("")+'</div>'+
-  (h?'<section class="card mapcard"><div class="maphead"><span><b style="font-size:15px">'+esc(h.name)+'</b> <span class="muted small" style="margin-left:6px">'+esc((L.shifts&&L.shifts[ui.pubShift]?L.shifts[ui.pubShift].time:""))+'</span></span><span class="pill brand num" style="font-size:12px;padding:3px 9px">'+free+' of '+seatsOf(h).length+' free</span></div><div class="front">Front · Whiteboard</div>'+seatMap(L,h,"pub")+'</section>':'')+
-  '<div class="legend"><span><i class="lg" style="background:var(--c-'+ui.pubShift+');border-color:transparent"></i>Free in this shift</span><span><i class="lg" style="background:repeating-linear-gradient(135deg,rgba(203,213,225,0.45) 0 3px,transparent 3px 6px),#F8FAFC;border-color:#E2E8F0"></i>Taken</span><span><i class="lg" style="background:var(--brand);border-color:#3730A3;box-shadow:0 0 0 2px rgba(99,102,241,0.35)"></i>Your pick</span></div>'+
+  (h?'<section class="card mapcard"><div class="maphead"><span><b style="font-size:15px">'+esc(h.name)+'</b> <span class="muted small" style="margin-left:6px">'+esc((L.shifts&&L.shifts[ui.pubShift]?L.shifts[ui.pubShift].time:""))+(isSingleDay?' · 1 Day ('+esc(fmt(targetDate))+')':'')+'</span></span><span class="pill brand num" style="font-size:12px;padding:3px 9px">'+free+' of '+seatsOf(h).length+' free</span></div><div class="front">Front · Whiteboard</div>'+seatMap(L,h,"pub")+'</section>':'')+
+  '<div class="legend"><span><i class="lg" style="background:var(--c-'+ui.pubShift+');border-color:transparent"></i>Free in this shift</span><span><i class="lg" style="background:repeating-linear-gradient(135deg,rgba(203,213,225,0.45) 0 3px,transparent 3px 6px),#F8FAFC;border-color:#E2E8F0"></i>Taken</span><span><i class="lg" style="background:var(--brand);border-color:#3730A3;box-shadow:0 0 0 2px rgba(99,102,241,0.35)"></i>Your pick</span><span><b style="font-size:11px;color:var(--brand)">▲▶▼◀</b> Facing direction</span></div>'+
   '<section class="card sec"><div class="sech"><h3>About this library</h3></div><div style="padding:20px"><p style="line-height:1.65;color:var(--ink2)">'+esc(L.desc)+'</p><div class="chips" style="margin-top:16px">'+L.facilities.map(function(f){return '<span class="chip" style="cursor:default">'+esc(f)+'</span>'}).join("")+'</div></div></section>'+
   '</div>'+
   '<div id="reqpanel" style="position:sticky;top:80px;min-width:0">'+(ui.sent?sentCard(L):sel?reqCard(L):pickPrompt(L))+'</div>'+
@@ -638,29 +718,36 @@ function libDetail(L){
 }
 
 function pickPrompt(L){
-  return '<div class="card ppanel"><div class="empty" style="padding:36px 20px;text-align:center"><div style="width:52px;height:52px;border-radius:14px;background:var(--brand-soft);color:var(--brand);display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">'+I.seats+'</div><b style="display:block;font-size:16px;color:var(--ink)">Pick a free seat on the map</b><p class="muted small" style="margin-top:6px;line-height:1.5">Colored seats are free for this shift. Click any seat to request your desk.</p></div></div>';
+  var isSingleDay = ui.pubDuration === "single_day";
+  return '<div class="card ppanel"><div class="empty" style="padding:36px 20px;text-align:center"><div style="width:52px;height:52px;border-radius:14px;background:var(--brand-soft);color:var(--brand);display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">'+I.seats+'</div><b style="display:block;font-size:16px;color:var(--ink)">Pick a free seat on the map</b><p class="muted small" style="margin-top:6px;line-height:1.5">'+(isSingleDay?'Book a 1-day pass for '+rs(dayPassPrice(L))+'. Tap any colored seat on the map to request it.':'Colored seats are free for this shift. Click any seat to request your desk.')+'</p></div></div>';
 }
 
 function reqCard(L){
   var s=ui.pubSeat,h=hallOf(L,s.h);var num=shortSeat(L,s.h,s.s);
+  var dirInfo = seatDirMeta(h, s.s);
+  var isSingleDay = ui.pubDuration === "single_day";
   var sh = (L.shifts && L.shifts[ui.pubShift]) ? L.shifts[ui.pubShift] : { label: ui.pubShift, price: 700 };
-  var d=ui.draft||{name:"",phone:"",parent:"",exam:"RAS",start:today(),note:""};
+  var price = isSingleDay ? dayPassPrice(L) : sh.price;
+  var priceUnit = isSingleDay ? "/day (1 Day Pass)" : "/month";
+  var d=ui.draft||{name:"",phone:"",parent:"",exam:"RAS",start:(isSingleDay?(ui.pubDate||today()):today()),note:""};
+  var startVal = isSingleDay ? (ui.pubDate || d.start || today()) : (d.start || today());
   return '<form class="card ppanel" id="reqform" novalidate>'+
-  '<div class="phead"><div><b style="font-size:16px;color:var(--ink)">Request Seat '+esc(num)+'</b><p class="muted small" style="margin-top:2px">'+esc(h.name)+' · '+esc(sh.label)+' · '+rs(sh.price)+'/month</p></div><button type="button" class="iconbtn" data-act="cancelSeat" aria-label="Cancel">'+I.x+'</button></div>'+
+  '<div class="phead"><div><b style="font-size:16px;color:var(--ink)">Request Seat '+esc(num)+'</b>'+(isSingleDay?' <span class="pill brand" style="font-size:10.5px;vertical-align:1px">⚡ Single Day</span>':'')+'<p class="muted small" style="margin-top:2px">'+esc(h.name)+' · '+esc(sh.label)+' · <b>'+rs(price)+priceUnit+'</b></p><p class="small" style="margin-top:3px;color:var(--brand-ink);font-weight:600">Facing: '+esc(dirInfo.label)+'</p></div><button type="button" class="iconbtn" data-act="cancelSeat" aria-label="Cancel">'+I.x+'</button></div>'+
   '<div class="field"><label for="r_name">Your name</label><input class="in" id="r_name" value="'+esc(d.name)+'" placeholder="e.g. Ramesh Sharma" required autocomplete="name"></div>'+
   '<div class="grid2"><div class="field"><label for="r_phone">Mobile number</label><input class="in num" id="r_phone" inputmode="numeric" maxlength="10" value="'+esc(d.phone)+'" placeholder="98290 12345" required autocomplete="tel"></div>'+
   '<div class="field"><label for="r_exam">Preparing for</label><select class="in" id="r_exam">'+EXAMS.map(function(e){return '<option'+(d.exam===e?" selected":"")+'>'+e+'</option>'}).join("")+'</select></div></div>'+
-  '<div class="grid2"><div class="field"><label for="r_start">Starting from</label><input class="in" type="date" id="r_start" value="'+esc(d.start)+'"></div>'+
+  '<div class="grid2"><div class="field"><label for="r_start">'+(isSingleDay?'Pass date (1 day)':'Starting from')+'</label><input class="in" type="date" id="r_start" value="'+esc(startVal)+'"></div>'+
   '<div class="field"><label for="r_parent">Parent\'s mobile <span class="faint">(optional)</span></label><input class="in num" id="r_parent" inputmode="numeric" maxlength="10" value="'+esc(d.parent)+'" placeholder="Optional"></div></div>'+
   '<div class="field"><label for="r_note">Note for owner <span class="faint">(optional)</span></label><input class="in" id="r_note" value="'+esc(d.note)+'" placeholder="e.g. Need corner seat with locker"></div>'+
   '<p class="err" id="r_err" hidden></p>'+
-  '<button class="btn block" type="submit" style="padding:12px;font-size:14px;border-radius:11px;font-weight:700">'+I.check+'Send request to owner</button>'+
-  '<p class="faint small" style="text-align:center;margin-top:8px">No payment now. You pay directly at the library after confirmation.</p></form>';
+  '<button class="btn block" type="submit" style="padding:12px;font-size:14px;border-radius:11px;font-weight:700">'+I.check+(isSingleDay?'Request 1-Day Pass ('+rs(price)+')':'Send request to owner')+'</button>'+
+  '<p class="faint small" style="text-align:center;margin-top:8px">'+(isSingleDay?'Valid for 1 day only. Pay '+rs(price)+' directly at the library.':'No payment now. You pay directly at the library after confirmation.')+'</p></form>';
 }
 
 function sentCard(L){
   var r=ui.sent;
-  return '<div class="card ppanel"><div class="empty" style="padding:24px 16px"><span class="pill ok" style="font-size:13px;padding:6px 12px">✓ Request sent</span><h3 style="margin-top:10px">The owner will call you</h3><p class="muted small" style="margin-top:4px">We forwarded your request for <b>Seat '+esc(shortSeat(L,r.hall,r.seat))+'</b> ('+esc((L.shifts[r.shift]||{}).label||r.shift)+') to '+esc(L.name)+'.</p><div class="box" style="margin-top:14px;text-align:left"><p class="small"><b>Library phone:</b> <span class="num">'+esc(phoneNice(L.phone))+'</span><br><b>UPI ID:</b> <span class="num">'+esc(L.upi||"Pay at counter")+'</span></p></div><button class="btn ghost sm" style="margin-top:14px" data-act="newReq">Request another seat</button></div></div>';
+  var isSingleDay = r.bookingType === "single_day";
+  return '<div class="card ppanel"><div class="empty" style="padding:24px 16px"><span class="pill ok" style="font-size:13px;padding:6px 12px">✓ Request sent</span><h3 style="margin-top:10px">The owner will call you</h3><p class="muted small" style="margin-top:4px">We forwarded your '+(isSingleDay?'<b>1-Day Pass</b> ':'')+'request for <b>Seat '+esc(shortSeat(L,r.hall,r.seat))+'</b> ('+esc((L.shifts[r.shift]||{}).label||r.shift)+(isSingleDay&&r.start?' · '+esc(fmt(r.start)):'')+') to '+esc(L.name)+'.</p><div class="box" style="margin-top:14px;text-align:left"><p class="small"><b>Library phone:</b> <span class="num">'+esc(phoneNice(L.phone))+'</span><br><b>UPI ID:</b> <span class="num">'+esc(L.upi||"Pay at counter")+'</span></p></div><button class="btn ghost sm" style="margin-top:14px" data-act="newReq">Request another seat</button></div></div>';
 }
 
 function hallSlideInfo(h){
@@ -710,17 +797,21 @@ function seatMap(L,h,mode){
   var maxUnits=1;
   h.rows.forEach(function(r){var u=r.n+(r.aisle&&r.aisle<r.n?.7:0);if(u>maxUnits)maxUnits=u});
   var isOwner = (mode==="own");
+  var targetDate = (!isOwner && ui.pubDuration==="single_day") ? (ui.pubDate||today()) : today();
   var rowsHtml=h.rows.map(function(row,ri){
     var cells="";
     for(var i=1;i<=row.n;i++){
       var sid=row.id+":"+i;
+      var dir=seatDir(row,i);
+      var dirHtml='<span class="sdir d-'+dir+'" aria-hidden="true">'+DIR_META[dir].tri+'</span>';
       if(isOwner){
         // Owner visual seat map: check hour or shift
-        var free = seatFree(L, h.id, sid, ui.selectedHour);
-        var o = occ(L, h.id, sid);
+        var free = seatFree(L, h.id, sid, ui.selectedHour, null, targetDate);
+        var o = occ(L, h.id, sid, null, targetDate);
         var occupant = o.length ? o[0] : null;
         var dueSt = occupant && occupant.st ? dueStage(occupant.st) : null;
         var isDue = dueSt === "over" || (occupant && occupant.st && occupant.st.partBalance > 0);
+        var isOneDay = occupant && occupant.st && occupant.st.bookingType === "single_day";
         
         var cls = "seat";
         var style = "";
@@ -738,12 +829,13 @@ function seatMap(L,h,mode){
         } else {
           cls += " free";
         }
-        cells += '<button class="'+cls+'" style="'+style+'" data-act="ownSeat" data-h="'+h.id+'" data-s="'+sid+'" title="Desk '+(ri+1)+'-'+i+'">'+label+'</button>';
+        var dayBdg = isOneDay ? '<span class="bdg" style="background:var(--brand);color:#fff" title="Single Day Pass">1D</span>' : '';
+        cells += '<button class="'+cls+'" style="'+style+'" data-act="ownSeat" data-h="'+h.id+'" data-s="'+sid+'" title="Desk '+(ri+1)+'-'+i+' · Facing '+DIR_META[dir].label+(isOneDay?' (1-Day Pass)':'')+'"><span class="snum">'+label+'</span>'+dirHtml+dayBdg+'</button>';
       } else {
-        var freePub=seatFree(L,h.id,sid,ui.pubShift);
+        var freePub=seatFree(L,h.id,sid,ui.pubShift,null,targetDate);
         var isPick=ui.pubSeat&&String(ui.pubSeat.lib)===String(L.id)&&ui.pubSeat.h===h.id&&ui.pubSeat.s===sid;
         var clsPub="seat "+(isPick?"pick sel":freePub?"free on-"+ui.pubShift+" "+ui.pubShift:"taken");
-        cells+='<button class="'+clsPub+'" data-act="pickSeat" data-h="'+h.id+'" data-s="'+sid+'"'+(freePub||isPick?"":" disabled")+' aria-label="Seat '+(ri+1)+'-'+i+(isPick?", selected":freePub?", free":", taken")+'">'+i+'</button>';
+        cells+='<button class="'+clsPub+'" data-act="pickSeat" data-h="'+h.id+'" data-s="'+sid+'"'+(freePub||isPick?"":" disabled")+' title="Seat '+(ri+1)+'-'+i+' · Facing '+DIR_META[dir].label+'" aria-label="Seat '+(ri+1)+'-'+i+', facing '+DIR_META[dir].label+(isPick?", selected":freePub?", free":", taken")+'"><span class="snum">'+i+'</span>'+dirHtml+'</button>';
       }
       if(row.aisle&&i===row.aisle&&i<row.n) cells+='<span class="aisle" aria-hidden="true"></span>';
     }
@@ -926,8 +1018,8 @@ function pDash(){
   var L=own();
   if(!L) return phead("Dashboard")+'<div class="card empty"><p>No library found.</p><button class="btn" data-act="addNewLib">'+I.plus+'Create Library</button></div>';
   var a=active(L),n=totalSeats(L);
-  var due=a.filter(function(s){return daysLeft(s)<=0 || (s.partBalance && s.partBalance > 0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
-  var soon=a.filter(function(s){var d=daysLeft(s);return d>0&&d<=3&&(!s.partBalance || s.partBalance <= 0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
+  var due=a.filter(function(s){return isFeeDue(s)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
+  var soon=a.filter(function(s){if(s.bookingType==="single_day")return false;var d=daysLeft(s);return d>0&&d<=3&&(!s.partBalance || s.partBalance <= 0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
   var pendAmt=due.reduce(function(t,s){return t+pending(s)},0);
   var reqs=pendingReqs();
   var d=new Date();
@@ -995,7 +1087,7 @@ function pSeats(){
   (L.halls.length>1?'<div class="hallpick">'+L.halls.map(function(x){return '<button class="chip" data-act="hall" data-v="'+x.id+'" aria-pressed="'+(x.id===h.id)+'">'+esc(x.name)+(x.ac?" · AC":" · Non-AC")+'</button>'}).join("")+'</div>':'')+
   timeBar+
   '<section class="card mapcard"><div class="maphead"><span><b>'+esc(h.name)+'</b> <span class="muted small">'+(h.ac?"AC":"Non-AC")+' · '+minsToTime(ui.selectedHour)+'</span></span><span class="muted small num">'+free+' of '+seatsOf(h).length+' free</span></div><div class="front">Entrance · Front</div>'+seatMap(L,h,"own")+'</section>'+
-  '<div class="legend"><span><i class="lg" style="background:var(--brand-soft);border:1px solid var(--brand)"></i>Free at this time</span><span><i class="lg" style="background:#E2E8F0"></i>Occupied</span><span><i class="lg" style="border:2px solid var(--red)"></i>Fee due / overdue</span></div>'+
+  '<div class="legend"><span><i class="lg" style="background:var(--brand-soft);border:1px solid var(--brand)"></i>Free at this time</span><span><i class="lg" style="background:#E2E8F0"></i>Occupied</span><span><i class="lg" style="border:2px solid var(--red)"></i>Fee due / overdue</span><span><b style="font-size:11px;color:var(--brand)">▲▶▼◀</b> Facing direction</span></div>'+
   '</div>';
 }
 
@@ -1017,8 +1109,8 @@ function stuList(){
     if(s.libId && String(s.libId) !== String(L.id)) return false;
     if(ui.stuF==="left"){if(s.status!=="left")return false}else if(s.status==="left")return false;
     var d=daysLeft(s);
-    if(ui.stuF==="soon"&&!(d>=0&&d<=7&&(!s.partBalance||s.partBalance<=0)))return false;
-    if(ui.stuF==="over"&&!(d<0 || (s.partBalance && s.partBalance > 0)))return false;
+    if(ui.stuF==="soon"&&(s.bookingType==="single_day"||!(d>=0&&d<=7&&(!s.partBalance||s.partBalance<=0))))return false;
+    if(ui.stuF==="over"&&!isFeeDue(s))return false;
     if(!q)return true;
     return (s.name+" "+s.phone+" "+shortSeat(L,s.hall,s.seat)+" "+s.exam).toLowerCase().indexOf(q)>=0;
   }).sort(function(a,b){return a.name.localeCompare(b.name)});
@@ -1034,8 +1126,8 @@ function pFees(){
   var L=own();
   if(!L) return phead("Fees")+'<div class="card empty"><p>No library found.</p><button class="btn" data-act="addNewLib">'+I.plus+'Create Library</button></div>';
   var a=active(L),d=new Date();
-  var due=a.filter(function(s){return daysLeft(s)<=0 || (s.partBalance && s.partBalance > 0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
-  var week=a.filter(function(s){var x=daysLeft(s);return x>0&&x<=7&&(!s.partBalance || s.partBalance<=0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
+  var due=a.filter(function(s){return isFeeDue(s)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
+  var week=a.filter(function(s){if(s.bookingType==="single_day")return false;var x=daysLeft(s);return x>0&&x<=7&&(!s.partBalance || s.partBalance<=0)}).sort(function(x,y){return daysLeft(x)-daysLeft(y)});
   var pays=S.payments.slice().filter(function(p){
     var st=(S.students||[]).find(function(x){return String(x.id)===String(p.sid)});
     return !st || !st.libId || String(st.libId)===String(L.id);
@@ -1054,7 +1146,8 @@ function pFees(){
     var s=S.students.filter(function(x){return x.id===p.sid})[0];
     var isPart = p.type === "part";
     var isBal = p.type === "balance";
-    var typeDesc = isPart ? '<span class="pill part" style="font-size:10px">Part payment (₹'+(p.balance||0)+' due)</span>' : (isBal ? '<span class="pill ok" style="font-size:10px">Balance settled</span>' : '');
+    var isDayPass = p.type === "day_pass";
+    var typeDesc = isPart ? '<span class="pill part" style="font-size:10px">Part payment (₹'+(p.balance||0)+' due)</span>' : (isBal ? '<span class="pill ok" style="font-size:10px">Balance settled</span>' : (isDayPass ? '<span class="pill brand" style="font-size:10px">1-Day Pass</span>' : ''));
     return '<div class="li"><div class="who"><b>'+esc(s?s.name:"Student")+'</b><span>'+esc(fmt(p.date))+' · '+esc(p.mode)+' '+typeDesc+'</span></div><span class="amt num" style="color:var(--green-ink);margin-right:8px">+'+rs(p.amount)+'</span><button class="delbtn" data-act="delPaymentAsk" data-v="'+p.id+'" title="Delete payment entered by mistake">'+I.trash+'</button></div>';
   }).join(""):'<div class="empty">No payments yet.</div>')+'</section></div></div>';
 }
@@ -1073,8 +1166,10 @@ function pRequests(){
   [["pending","Pending ("+pend.length+")"],["approved","Approved ("+app.length+")"],["rejected","Declined ("+rej.length+")"]].map(function(f){return '<button class="chip" data-act="reqF" data-v="'+f[0]+'" aria-pressed="'+(ui.reqF===f[0])+'">'+f[1]+'</button>'}).join("")+'</div></div>'+
   '<section class="card sec">'+(cur.length?cur.map(function(r){
     var snum=r.seat?shortSeat(L,r.hall,r.seat):"Any seat";
+    var isDayPass = r.bookingType === "single_day";
+    var dayBdg = isDayPass ? ' <span class="pill brand" style="font-size:10.5px">⚡ Single Day</span>' : '';
     var acts=r.status==="pending"?'<div class="acts"><a class="btn wa sm" href="'+esc(waLink(r.phone,"Hello "+r.name+", regarding your seat request at "+L.name+"…"))+'" target="_blank" rel="noopener">'+I.wa+'Chat</a><a class="btn ghost sm" href="tel:'+esc(r.phone)+'">'+I.phone+'Call</a><button class="btn danger sm" data-act="reject" data-v="'+r.id+'">Decline</button><button class="btn sm" data-act="approve" data-v="'+r.id+'">'+I.check+'Approve</button></div>':'<span class="pill '+(r.status==="approved"?"ok":"neutral")+'">'+(r.status==="approved"?"Approved":"Declined")+'</span>';
-    return '<div class="li" style="align-items:flex-start"><span class="av '+r.shift+'" style="margin-top:2px">'+esc(initials(r.name))+'</span><div class="who"><b>'+esc(r.name)+'</b><span>Seat '+esc(snum)+' · '+esc((L.shifts&&L.shifts[r.shift]?L.shifts[r.shift].label:r.shift))+' · from '+esc(fmt(r.start))+'</span><span class="small num" style="user-select:all;display:block;margin-top:2px">'+esc(phoneNice(r.phone))+(r.parent?" · Parent: "+esc(phoneNice(r.parent)):"")+'</span>'+(r.note?'<p class="muted small" style="margin-top:4px">“'+esc(r.note)+'”</p>':'')+'</div>'+acts+'</div>';
+    return '<div class="li" style="align-items:flex-start"><span class="av '+r.shift+'" style="margin-top:2px">'+esc(initials(r.name))+'</span><div class="who"><b>'+esc(r.name)+dayBdg+'</b><span>Seat '+esc(snum)+' · '+esc((L.shifts&&L.shifts[r.shift]?L.shifts[r.shift].label:r.shift))+' · '+(isDayPass?'for ':'from ')+esc(fmt(r.start))+(r.fee?' · '+rs(r.fee):'')+'</span><span class="small num" style="user-select:all;display:block;margin-top:2px">'+esc(phoneNice(r.phone))+(r.parent?" · Parent: "+esc(phoneNice(r.parent)):"")+'</span>'+(r.note?'<p class="muted small" style="margin-top:4px">“'+esc(r.note)+'”</p>':'')+'</div>'+acts+'</div>';
   }).join(""):'<div class="empty">No '+ui.reqF+' requests.</div>')+'</section>';
 }
 
@@ -1143,7 +1238,7 @@ function pLibrary(){
       '</div>' +
       '<div class="grid2" style="margin-top:14px;border-top:1px solid var(--line2);padding-top:12px">' +
         '<div class="field"><label for="l_regfee">One-time registration fee ₹</label><input class="in num" id="l_regfee" inputmode="numeric" value="' + (L.regFee || 0) + '"><span class="hint">Charged once when student joins.</span></div>' +
-        '<div class="field"><label for="l_daypass">1-Day pass fee ₹</label><input class="in num" id="l_daypass" inputmode="numeric" value="' + ((L.dayPasses && L.dayPasses["1"]) || "") + '"><span class="hint">Optional day pass rate.</span></div>' +
+        '<div class="field"><label for="l_daypass">1-Day pass fee ₹</label><input class="in num" id="l_daypass" inputmode="numeric" placeholder="e.g. 80" value="' + ((L.dayPasses && L.dayPasses["1"]) || "") + '"><span class="hint">Single-day visitor rate (defaults to ₹80 if left blank).</span></div>' +
       '</div>' +
     '</section>';
   }
@@ -1169,7 +1264,7 @@ function pLibrary(){
 /* builder */
 function startBuilder(hid){
   var L=own(),h=hid?hallOf(L,hid):null;
-  ui.builder=h?{id:h.id,name:h.name,ac:h.ac,rows:h.rows.map(function(r){return {id:r.id,n:r.n,aisle:r.aisle}})}:{id:null,name:"Hall "+(L.halls.length+1),ac:false,rows:[{id:uid(),n:10,aisle:5},{id:uid(),n:10,aisle:5},{id:uid(),n:10,aisle:5}]};
+  ui.builder=h?{id:h.id,name:h.name,ac:h.ac,rows:h.rows.map(function(r){return {id:r.id,n:r.n,aisle:r.aisle,dir:r.dir||"N",dirs:Object.assign({},r.dirs||{})}})}:{id:null,name:"Hall "+(L.halls.length+1),ac:false,rows:[{id:uid(),n:10,aisle:5,dir:"N",dirs:{}},{id:uid(),n:10,aisle:5,dir:"N",dirs:{}},{id:uid(),n:10,aisle:5,dir:"N",dirs:{}}]};
   ui.page="builder";render();window.scrollTo(0,0);
 }
 function lockedMax(rowId){
@@ -1187,16 +1282,18 @@ function pBuilder(){
   phead(b.id?"Edit layout":"New hall",total+" seats in "+b.rows.length+" rows",'<div style="display:flex;gap:8px">'+(b.id&&L.halls.length>1?'<button class="btn danger" data-act="delHall">'+I.trash+'Delete hall</button>':'')+'<button class="btn" data-act="saveHall">'+I.check+'Save layout</button></div>')+
   '<div class="builder-grid" style="margin-top:0"><div style="display:flex;flex-direction:column;gap:14px;min-width:0">'+
   '<section class="card panel"><div class="grid2"><div class="field"><label for="b_name">Hall name</label><input class="in" id="b_name" value="'+esc(b.name)+'"></div><div class="field"><span class="flabel">Cooling</span><label class="check" style="align-self:flex-start"><input type="checkbox" id="b_ac"'+(b.ac?" checked":"")+'> AC hall</label></div></div></section>'+
-  '<section class="card sec"><div class="sech"><h3>Rows</h3><button class="btn ghost sm" data-act="addRow">'+I.plus+'Add row</button></div>'+
+  '<section class="card sec"><div class="sech"><h3>Rows &amp; Seat Direction</h3><button class="btn ghost sm" data-act="addRow">'+I.plus+'Add row</button></div>'+
   b.rows.map(function(r,i){var lm=lockedMax(r.id);var opts='<option value="0">No gap</option>';for(var k=1;k<r.n;k++)opts+='<option value="'+k+'"'+(r.aisle===k?" selected":"")+'>Gap after seat '+k+'</option>';
-    return '<div class="brow"><span class="rl">R'+(i+1)+'</span><div class="ctl"><span class="step"><button data-act="rowN" data-i="'+i+'" data-d="-1" aria-label="Fewer seats in row '+(i+1)+'">−</button><span class="num">'+r.n+'</span><button data-act="rowN" data-i="'+i+'" data-d="1" aria-label="More seats in row '+(i+1)+'">+</button></span><select data-row-aisle="'+i+'" aria-label="Walking gap in row '+(i+1)+'">'+opts+'</select>'+(lm?'<span class="faint small">'+lm+' in use</span>':'')+'</div>'+
+    var rDir = r.dir || "N";
+    var dirOpts = DIR_ORDER.map(function(dk){return '<option value="'+dk+'"'+(rDir===dk?" selected":"")+'>'+DIR_META[dk].arrow+' '+DIR_META[dk].short.replace(/\s*[↑→↓←]$/,'')+'</option>'}).join("");
+    return '<div class="brow"><span class="rl">R'+(i+1)+'</span><div class="ctl"><span class="step"><button data-act="rowN" data-i="'+i+'" data-d="-1" aria-label="Fewer seats in row '+(i+1)+'">−</button><span class="num">'+r.n+'</span><button data-act="rowN" data-i="'+i+'" data-d="1" aria-label="More seats in row '+(i+1)+'">+</button></span><select data-row-aisle="'+i+'" aria-label="Walking gap in row '+(i+1)+'">'+opts+'</select><select data-row-dir="'+i+'" aria-label="Row '+(i+1)+' seat facing direction" title="Row facing direction">'+dirOpts+'</select>'+(lm?'<span class="faint small">'+lm+' in use</span>':'')+'</div>'+
     '<div class="mv"><button data-act="rowMv" data-i="'+i+'" data-d="-1"'+(i===0?" disabled":"")+' aria-label="Move row up">'+I.up+'</button><button data-act="rowMv" data-i="'+i+'" data-d="1"'+(i===b.rows.length-1?" disabled":"")+' aria-label="Move row down">'+I.down+'</button><button data-act="rowDel" data-i="'+i+'" aria-label="Delete row">'+I.trash+'</button></div></div>'}).join("")+'</section></div>'+
-  '<section class="card mapcard" style="position:sticky;top:76px"><div class="maphead"><b>Preview</b><span class="muted small">How the map will look</span></div><div class="front">Entrance · Front</div>'+builderPreview(preview)+'</section></div>';
+  '<section class="card mapcard" style="position:sticky;top:76px"><div class="maphead"><b>Preview</b><span class="muted small">Tap any seat to rotate direction (↑ → ↓ ←)</span></div><div class="front">Entrance · Front</div>'+builderPreview(preview)+'</section></div>';
 }
 
 function builderPreview(h){
   var maxUnits=1;h.rows.forEach(function(r){var u=r.n+(r.aisle&&r.aisle<r.n?.7:0);if(u>maxUnits)maxUnits=u});
-  return '<div class="map" data-units="'+maxUnits+'"><div class="rows">'+h.rows.map(function(row,ri){var c="";for(var i=1;i<=row.n;i++){c+='<span class="seat" style="cursor:default">'+i+'</span>';if(row.aisle&&i===row.aisle&&i<row.n)c+='<span class="aisle"></span>'}return '<div class="row"><span class="rl">R'+(ri+1)+'</span>'+c+'</div>'}).join("")+'</div></div>';
+  return '<div class="map" data-units="'+maxUnits+'"><div class="rows">'+h.rows.map(function(row,ri){var c="";for(var i=1;i<=row.n;i++){var dir=seatDir(row,i);c+='<button type="button" class="seat free builder-seat" data-act="rotBuilderSeat" data-ri="'+ri+'" data-col="'+i+'" title="R'+(ri+1)+'-'+i+' facing '+DIR_META[dir].label+' (tap to rotate)"><span class="snum">'+i+'</span><span class="sdir d-'+dir+'" aria-hidden="true">'+DIR_META[dir].tri+'</span></button>';if(row.aisle&&i===row.aisle&&i<row.n)c+='<span class="aisle"></span>'}return '<div class="row"><span class="rl">R'+(ri+1)+'</span>'+c+'</div>'}).join("")+'</div></div>';
 }
 
 /* ---------- Sheets & Modals ---------- */
@@ -1235,6 +1332,7 @@ function stuById(id){return S.students.filter(function(x){return x.id===id})[0]}
 function shSeat(s){
   var L=own(),h=hallOf(L,s.h);if(!h)return null;
   var label=shortSeat(L,s.h,s.s);
+  var dirInfo=seatDirMeta(h,s.s);
   var o=occ(L,s.h,s.s);
   var rows = o.map(function(item){
     var st = item.st;
@@ -1248,11 +1346,26 @@ function shSeat(s){
     '</div>';
   }).join("");
 
+  var dirPicker = '<div class="dir-picker-box">' +
+    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+      '<span class="flabel" style="margin:0">Seat Facing Direction</span>' +
+      '<span class="pill brand" style="font-size:11px">'+esc(dirInfo.label)+'</span>' +
+    '</div>' +
+    '<div class="dir-pills">' +
+      DIR_ORDER.map(function(dk){
+        var dm = DIR_META[dk];
+        return '<button type="button" class="chip" data-act="setSeatDir" data-h="'+esc(s.h)+'" data-s="'+esc(s.s)+'" data-v="'+dk+'" aria-pressed="'+(dirInfo.code===dk)+'">'+dm.arrow+' '+dm.short.replace(/\s*[↑→↓←]$/,'')+'</button>';
+      }).join("") +
+    '</div>' +
+  '</div>';
+
   return {
     title: "Seat " + esc(label) + ' <span class="muted small">' + esc(h.name) + '</span>',
     body: '<div>' + (rows || '<p class="muted small" style="margin-bottom:12px">This desk is currently free.</p>') +
-      '<div style="margin-top:14px;border-top:1px solid var(--line2);padding-top:12px">' +
-        '<button class="btn block" data-act="assign" data-h="'+s.h+'" data-s="'+s.s+'">'+I.plus+'Assign Student to this Desk</button>' +
+      dirPicker +
+      '<div style="margin-top:14px;border-top:1px solid var(--line2);padding-top:12px;display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn" style="flex:1" data-act="assign" data-h="'+s.h+'" data-s="'+s.s+'">'+I.plus+'Assign Monthly</button>' +
+        '<button class="btn soft" style="flex:1" data-act="assignDay" data-h="'+s.h+'" data-s="'+s.s+'">⚡ 1-Day Pass</button>' +
       '</div>' +
     '</div>'
   };
@@ -1262,10 +1375,11 @@ function shStudent(s){
   var st=stuById(s.id);if(!st)return null;
   var L=own(),stt=statusOf(st),pend=pending(st);
   var timeInfo = getStudentTime(st, L);
+  var isDayPass = st.bookingType === "single_day";
 
-  var body='<div style="display:flex;gap:12px;align-items:center">'+avatar(st).replace('class="av','style="width:48px;height:48px;font-size:15px" class="av')+'<div style="min-width:0"><b style="font-size:16px">'+esc(st.name)+'</b><div><span class="pill '+stt.c+'">'+esc(stt.t)+'</span></div></div></div>'+
+  var body='<div style="display:flex;gap:12px;align-items:center">'+avatar(st).replace('class="av','style="width:48px;height:48px;font-size:15px" class="av')+'<div style="min-width:0"><b style="font-size:16px">'+esc(st.name)+'</b><div><span class="pill '+stt.c+'">'+esc(stt.t)+'</span>'+(isDayPass?' <span class="pill neutral" style="font-size:11px">⚡ Single Day</span>':'')+'</div></div></div>'+
   (st.status!=="left"&&pend?'<div class="box" style="border-color:#F5C7C8;background:var(--red-soft);margin-top:10px"><div style="display:flex;justify-content:space-between;align-items:center"><span><span class="label" style="color:#B42318">'+(st.partBalance>0?"Balance Pending":"Fee Due")+'</span><div class="amt num" style="font-size:20px">'+rs(pend)+'</div></span><span class="muted small">'+(st.balanceDue?"Promised by "+fmt(st.balanceDue):"Due "+fmt(st.paidUntil))+'</span></div></div>':'')+
-  '<dl class="kv" style="margin-top:12px"><dt>Seat</dt><dd>'+esc(seatLabel(L,st.hall,st.seat))+'</dd><dt>Timing</dt><dd>'+esc(timeInfo.text)+'</dd><dt>Monthly fee</dt><dd class="num">'+rs(st.fee)+'</dd><dt>Paid till</dt><dd>'+esc(fmt(st.paidUntil))+'</dd><dt>Joined</dt><dd>'+esc(fmt(st.joined))+'</dd><dt>Preparing for</dt><dd>'+esc(st.exam)+'</dd><dt>Mobile</dt><dd class="num" style="user-select:all">'+esc(phoneNice(st.phone))+'</dd>'+(st.parent?'<dt>Parent</dt><dd class="num" style="user-select:all">'+esc(phoneNice(st.parent))+'</dd>':'')+'</dl>';
+  '<dl class="kv" style="margin-top:12px"><dt>Seat</dt><dd>'+esc(seatLabel(L,st.hall,st.seat))+'</dd><dt>Timing</dt><dd>'+esc(timeInfo.text)+'</dd><dt>'+(isDayPass?'Day pass fee':'Monthly fee')+'</dt><dd class="num">'+rs(st.fee)+'</dd><dt>'+(isDayPass?'Pass date':'Paid till')+'</dt><dd>'+esc(fmt(st.paidUntil))+'</dd><dt>Joined</dt><dd>'+esc(fmt(st.joined))+'</dd><dt>Preparing for</dt><dd>'+esc(st.exam)+'</dd><dt>Mobile</dt><dd class="num" style="user-select:all">'+esc(phoneNice(st.phone))+'</dd>'+(st.parent?'<dt>Parent</dt><dd class="num" style="user-select:all">'+esc(phoneNice(st.parent))+'</dd>':'')+'</dl>';
 
   if(st.status!=="left"){
     body+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="btn" data-act="pay" data-v="'+st.id+'">'+I.check+'Mark fee paid</button>'+remindBtn(st,"Remind student")+(st.parent?'<a class="btn wa" href="'+esc(waLink(st.parent,reminderText(st,true)))+'" target="_blank" rel="noopener">'+I.wa+'Remind parent</a>':'')+'</div>'+
@@ -1435,12 +1549,12 @@ function shMarkLeft(s){
   };
 }
 
-function seatOptions(shiftOrInterval, cur, exceptId){
+function seatOptions(shiftOrInterval, cur, exceptId, forDate){
   var L=own(),o="";
   L.halls.forEach(function(h){
     seatsOf(h).forEach(function(seat){
       var v=h.id+"|"+seat.id;
-      if(seatFree(L,h.id,seat.id,shiftOrInterval,exceptId)||v===cur){
+      if(seatFree(L,h.id,seat.id,shiftOrInterval,exceptId,forDate)||v===cur){
         o+='<option value="'+v+'"'+(v===cur?" selected":"")+'>'+esc((L.halls.length>1?h.name+" · ":"")+seat.label)+'</option>';
       }
     });
@@ -1453,29 +1567,36 @@ function shForm(s){
   var cur=d.hall&&d.seat?d.hall+"|"+d.seat:"";
   var plans = ensurePlans(L);
   var plan = planById(L, d.planId || (plans[0]?plans[0].id:""));
+  var isDayPass = d.bookingType === "single_day";
 
   var curInterval = (plan && plan.type === "hours")
     ? { start: d.startTime || "07:00 AM", end: addHoursToTime(d.startTime || "07:00 AM", plan.hours || 8) }
     : d.shift;
 
-  var opts = seatOptions(curInterval, cur, s.id);
+  var opts = seatOptions(curInterval, cur, s.id, (isDayPass ? (d.joined || today()) : today()));
 
   var endTimeCalc = (plan && plan.type === "hours")
     ? addHoursToTime(d.startTime || "07:00 AM", plan.hours || 8)
     : "";
 
   return {
-    title: edit ? "Edit student" : "Add student",
+    title: edit ? "Edit student" : (isDayPass ? "Issue Single Day Pass" : "Add student"),
     body: '<form id="stuform" style="display:flex;flex-direction:column;gap:12px" novalidate>' +
+    '<div class="field"><span class="flabel">Booking Type</span>' +
+      '<div class="optrow">' +
+        '<button type="button" class="chip" data-act="formBookingType" data-v="monthly" aria-pressed="'+(!isDayPass)+'">📅 Monthly Plan</button>' +
+        '<button type="button" class="chip" data-act="formBookingType" data-v="single_day" aria-pressed="'+isDayPass+'">⚡ Single Day Pass</button>' +
+      '</div>' +
+    '</div>' +
     '<div class="field"><label for="f_name">Name</label><input class="in" id="f_name" value="'+esc(d.name)+'" autocomplete="off" required></div>' +
     '<div class="grid2">' +
       '<div class="field"><label for="f_phone">Mobile</label><input class="in num" id="f_phone" inputmode="numeric" maxlength="10" value="'+esc(d.phone)+'" required></div>' +
       '<div class="field"><label for="f_parent">Parent\'s mobile <span class="faint">(optional)</span></label><input class="in num" id="f_parent" inputmode="numeric" maxlength="10" value="'+esc(d.parent)+'"></div>' +
     '</div>' +
-    '<div class="field"><label for="f_plan">Study Plan</label>' +
+    '<div class="field"><label for="f_plan">'+(isDayPass?'Shift / Timing':'Study Plan')+'</label>' +
       '<select class="in" id="f_plan" data-act="formPlan">' +
         plans.map(function(pl){
-          return '<option value="'+pl.id+'"'+(plan && plan.id===pl.id?' selected':'')+'>'+esc(pl.name)+' · '+rs(pl.monthlyPrice)+'/mo ('+(pl.type==="hours"?pl.hours+" hrs/day":pl.time)+')</option>';
+          return '<option value="'+pl.id+'"'+(plan && plan.id===pl.id?' selected':'')+'>'+esc(pl.name)+(isDayPass?'':' · '+rs(pl.monthlyPrice)+'/mo')+' ('+(pl.type==="hours"?pl.hours+" hrs/day":pl.time)+')</option>';
         }).join("") +
       '</select>' +
     '</div>' +
@@ -1489,33 +1610,38 @@ function shForm(s){
       '<div class="field"><label for="f_exam">Preparing for</label><select class="in" id="f_exam">'+EXAMS.map(function(e){return '<option'+(d.exam===e?" selected":"")+'>'+e+'</option>'}).join("")+'</select></div>' +
     '</div>' +
     '<div class="grid2">' +
-      '<div class="field"><label for="f_fee">Monthly fee ₹</label><input class="in num" id="f_fee" inputmode="numeric" value="'+esc(d.fee)+'"></div>' +
-      '<div class="field"><label for="f_joined">Joining date</label><input class="in" type="date" id="f_joined" value="'+esc(d.joined)+'"></div>' +
+      '<div class="field"><label for="f_fee">'+(isDayPass?'Day pass fee ₹':'Monthly fee ₹')+'</label><input class="in num" id="f_fee" inputmode="numeric" value="'+esc(d.fee)+'"></div>' +
+      '<div class="field"><label for="f_joined">'+(isDayPass?'Pass date (1 day)':'Joining date')+'</label><input class="in" type="date" id="f_joined" value="'+esc(d.joined)+'"></div>' +
     '</div>' +
-    '<div class="field"><label for="f_paid">Fee paid till</label><input class="in" type="date" id="f_paid" value="'+esc(d.paidUntil)+'"><span class="hint">Back-dated joining will record the payment on the actual joining date.</span></div>' +
+    (isDayPass ?
+      (!edit ? '<label class="check" style="font-weight:700"><input type="checkbox" id="f_daypaid" '+(d.dayPaid!==false?'checked':'')+'> Day pass fee collected (Cash/UPI)</label>' : '<input type="hidden" id="f_paid" value="'+esc(d.joined)+'">')
+      : '<div class="field"><label for="f_paid">Fee paid till</label><input class="in" type="date" id="f_paid" value="'+esc(d.paidUntil)+'"><span class="hint">Back-dated joining will record the payment on the actual joining date.</span></div>') +
     '<p class="err" id="f_err" hidden></p>' +
-    '<button class="btn block" type="submit">'+(edit?"Save changes":"Add student")+'</button></form>'
+    '<button class="btn block" type="submit">'+(edit?"Save changes":(isDayPass?"Issue 1-Day Pass":"Add student"))+'</button></form>'
   };
 }
 
-function newForm(shift,hall,seat){
+function newForm(shift,hall,seat,bookingType){
   var L=own(),t=today();
   var plans = ensurePlans(L);
   var defPlan = plans[0] || { id: "plan_morning", monthlyPrice: 700 };
+  var bType = bookingType === "single_day" ? "single_day" : "monthly";
   return {
     name: "",
     phone: "",
     parent: "",
     exam: "RAS",
     shift: shift || "morning",
+    bookingType: bType,
     planId: defPlan.id,
     startTime: "07:00 AM",
     endTime: "03:00 PM",
     hall: hall || "",
     seat: seat || "",
-    fee: defPlan.monthlyPrice || 700,
+    fee: bType === "single_day" ? dayPassPrice(L) : (defPlan.monthlyPrice || 700),
     joined: t,
-    paidUntil: addMonths(t, 1),
+    paidUntil: bType === "single_day" ? t : addMonths(t, 1),
+    dayPaid: true,
     partBalance: 0
   };
 }
@@ -1570,22 +1696,24 @@ function shPlan(s){
 function shApprove(s){
   var r=S.requests.filter(function(x){return x.id===s.id})[0];if(!r)return null;
   var L=own();var cur=r.hall+"|"+r.seat;
-  var free=seatFree(L,r.hall,r.seat,r.shift);
-  var opts=seatOptions(r.shift,free?cur:"");
+  var isDayPass = r.bookingType === "single_day";
+  var targetDate = isDayPass ? (r.start || today()) : today();
+  var free=seatFree(L,r.hall,r.seat,r.shift,null,targetDate);
+  var opts=seatOptions(r.shift,free?cur:"",null,targetDate);
   var paid=s.paid===true;
-  var feeVal = (L.shifts&&L.shifts[r.shift]?L.shifts[r.shift].price:700);
+  var feeVal = isDayPass ? (r.fee || dayPassPrice(L)) : (L.shifts&&L.shifts[r.shift]?L.shifts[r.shift].price:700);
 
-  return {title:"Approve "+esc(r.name.split(" ")[0]),body:'<div class="box" style="background:#E6F6EC;border:1px solid #B7E4C7;border-radius:10px;padding:10px 12px;margin-bottom:12px;color:#1B6B3A;font-size:12px">'+
-  '<b>Instant Seat Booking:</b> Approving will immediately book and lock this seat for <b>'+esc(r.name)+'</b>.</div>'+
+  return {title:"Approve "+esc(r.name.split(" ")[0]),body:'<div class="box" style="background:'+(isDayPass?'#EFF6FF;border:1px solid #BFDBFE;color:#1E40AF':'#E6F6EC;border:1px solid #B7E4C7;color:#1B6B3A')+';border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12px">'+
+  (isDayPass ? '<b>⚡ Single Day Pass ('+esc(fmt(targetDate))+'):</b> Approving locks this seat for 1 day only.' : '<b>Instant Seat Booking:</b> Approving will immediately book and lock this seat for <b>'+esc(r.name)+'</b>.')+'</div>'+
   '<div class="field"><label for="a_seat">Seat</label><select class="in" id="a_seat">'+(opts||'<option value="">No free seat in this shift</option>')+'</select></div>'+
-  '<div class="grid2"><div class="field"><label for="a_fee">Monthly fee ₹</label><input class="in num" id="a_fee" inputmode="numeric" value="'+feeVal+'"></div><div class="field"><label for="a_start">Starts</label><input class="in" type="date" id="a_start" value="'+esc(r.start)+'"></div></div>'+
-  '<div class="field"><span class="flabel">First month\'s fee</span><div class="optrow"><button class="chip" data-act="apPaid" data-v="1" aria-pressed="'+paid+'">Already Collected</button><button class="chip" data-act="apPaid" data-v="0" aria-pressed="'+(!paid)+'">Not yet (Pay at counter)</button></div></div>'+
-  '<p class="err" id="a_err" hidden></p><button class="btn block" data-act="approveYes" data-v="'+r.id+'" style="background:#10B981;border-color:#059669;font-weight:700">'+I.check+'Approve & Book Seat</button>'};
+  '<div class="grid2"><div class="field"><label for="a_fee">'+(isDayPass?'Day pass fee ₹':'Monthly fee ₹')+'</label><input class="in num" id="a_fee" inputmode="numeric" value="'+feeVal+'"></div><div class="field"><label for="a_start">'+(isDayPass?'Pass date':'Starts')+'</label><input class="in" type="date" id="a_start" value="'+esc(r.start)+'"></div></div>'+
+  '<div class="field"><span class="flabel">'+(isDayPass?'Day pass fee':'First month\'s fee')+'</span><div class="optrow"><button class="chip" data-act="apPaid" data-v="1" aria-pressed="'+paid+'">Already Collected</button><button class="chip" data-act="apPaid" data-v="0" aria-pressed="'+(!paid)+'">Not yet (Pay at counter)</button></div></div>'+
+  '<p class="err" id="a_err" hidden></p><button class="btn block" data-act="approveYes" data-v="'+r.id+'" style="background:#10B981;border-color:#059669;font-weight:700">'+I.check+(isDayPass?'Approve 1-Day Pass':'Approve & Book Seat')+'</button>'};
 }
 
 function shMyReqs(){
   var list=S.myRequests.map(function(id){return S.requests.filter(function(r){return r.id===id})[0]}).filter(Boolean).reverse();
-  return {title:"My seat requests",body:list.length?list.map(function(r){var L=libById(r.libId);return '<div class="box"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>'+esc(L?L.name:"Library")+'</b>'+(r.status==="pending"?'<span class="pill soon">Waiting for owner</span>':r.status==="approved"?'<span class="pill ok">Seat confirmed</span>':'<span class="pill neutral">Declined</span>')+'</div><p class="muted small" style="margin-top:4px">'+esc(L?seatLabel(L,r.hall,r.seat):"")+' · from '+esc(fmt(r.start))+'</p></div>'}).join(""):'<div class="empty">You have not requested a seat yet.</div>'};
+  return {title:"My seat requests",body:list.length?list.map(function(r){var L=libById(r.libId);var isDay=r.bookingType==="single_day";return '<div class="box"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>'+esc(L?L.name:"Library")+(isDay?' <span class="pill brand" style="font-size:10px">1-Day Pass</span>':'')+'</b>'+(r.status==="pending"?'<span class="pill soon">Waiting for owner</span>':r.status==="approved"?'<span class="pill ok">Seat confirmed</span>':'<span class="pill neutral">Declined</span>')+'</div><p class="muted small" style="margin-top:4px">'+esc(L?seatLabel(L,r.hall,r.seat):"")+' · '+(isDay?'for ':'from ')+esc(fmt(r.start))+'</p></div>'}).join(""):'<div class="empty">You have not requested a seat yet.</div>'};
 }
 
 function shReset(){
@@ -1640,7 +1768,10 @@ function readStuForm(){
   d.planId=g("f_plan");d.startTime=g("f_start_time");
   var sp=g("f_seat").split("|");d.hall=sp[0]||"";d.seat=sp[1]||"";
   d.fee=parseInt(g("f_fee").replace(/\D/g,""),10)||d.fee;
-  d.joined=g("f_joined");d.paidUntil=g("f_paid");
+  d.joined=g("f_joined")||today();
+  d.paidUntil=(d.bookingType==="single_day")?d.joined:(g("f_paid")||d.paidUntil);
+  var dpChk=document.getElementById("f_daypaid");
+  if(dpChk) d.dayPaid=dpChk.checked;
 }
 
 function readBuilder(){
@@ -1652,6 +1783,10 @@ function readBuilder(){
   document.querySelectorAll("[data-row-aisle]").forEach(function(sel){
     var idx=+sel.getAttribute("data-row-aisle");
     if(ui.builder.rows[idx])ui.builder.rows[idx].aisle=+sel.value;
+  });
+  document.querySelectorAll("[data-row-dir]").forEach(function(sel){
+    var idx=+sel.getAttribute("data-row-dir");
+    if(ui.builder.rows[idx])ui.builder.rows[idx].dir=sel.value;
   });
 }
 
@@ -1701,10 +1836,23 @@ document.addEventListener("click",function(e){
     closeSheet();render();window.scrollTo(0,0);break;
 
   case "acOnly":ui.acOnly=!ui.acOnly;render();break;
-  case "openLib":ui.view="detail";ui.libId=v;ui.pubHall=null;ui.pubSeat=null;ui.sent=null;render();window.scrollTo(0,0);break;
+  case "openLib":ui.view="detail";ui.libId=v;ui.pubHall=null;ui.pubSeat=null;ui.pubDuration="monthly";ui.pubDate=today();ui.sent=null;render();window.scrollTo(0,0);break;
   case "backList":ui.view="list";ui.sent=null;render();window.scrollTo(0,0);break;
   case "pubHall":readReqDraft();ui.pubHall=v;render();break;
   case "pubShift":readReqDraft();ui.pubShift=v;render();break;
+  case "pubDuration":
+    readReqDraft();
+    ui.pubDuration = (v === "single_day") ? "single_day" : "monthly";
+    if (!ui.pubDate) ui.pubDate = today();
+    if (ui.pubSeat) {
+      var curLib = libById(ui.pubSeat.lib);
+      var checkDate = ui.pubDuration === "single_day" ? ui.pubDate : today();
+      if (curLib && !seatFree(curLib, ui.pubSeat.h, ui.pubSeat.s, ui.pubShift, null, checkDate)) {
+        ui.pubSeat = null;
+      }
+    }
+    render();
+    break;
   case "pickSeat":(function(){
     readReqDraft();
     var sVal = el.getAttribute("data-s");
@@ -1877,7 +2025,47 @@ document.addEventListener("click",function(e){
   })();break;
 
   case "addStudent":openSheet({t:"form",d:newForm()});break;
-  case "assign":openSheet({t:"form",d:newForm("morning",el.getAttribute("data-h"),el.getAttribute("data-s"))});break;
+  case "assign":openSheet({t:"form",d:newForm("morning",el.getAttribute("data-h"),el.getAttribute("data-s"),"monthly")});break;
+  case "assignDay":openSheet({t:"form",d:newForm("morning",el.getAttribute("data-h"),el.getAttribute("data-s"),"single_day")});break;
+  case "formBookingType":(function(){
+    readStuForm();
+    if(!ui.sheet || !ui.sheet.d) return;
+    var L = own();
+    var d = ui.sheet.d;
+    d.bookingType = (v === "single_day") ? "single_day" : "monthly";
+    if(d.bookingType === "single_day"){
+      d.fee = dayPassPrice(L);
+      d.paidUntil = d.joined || today();
+    } else {
+      var pl = planById(L, d.planId);
+      d.fee = (pl && pl.monthlyPrice) || 700;
+      d.paidUntil = addMonths(d.joined || today(), 1);
+    }
+    renderSheet();
+  })();break;
+  case "setSeatDir":(function(){
+    var L = own();
+    var hId = el.getAttribute("data-h");
+    var sId = el.getAttribute("data-s");
+    var newDir = DIR_META[v] ? v : "N";
+    var h = hallOf(L, hId);
+    if(h && sId && sId.indexOf(":") > 0){
+      var sp = sId.split(":");
+      var rid = sp[0], col = sp[1];
+      h.rows.forEach(function(r){
+        if(String(r.id) === String(rid)){
+          r.dirs = r.dirs || {};
+          if(newDir === (r.dir || "N")) delete r.dirs[col];
+          else r.dirs[col] = newDir;
+        }
+      });
+      syncBackend("save_seat_direction", { property_id: L.id, hall: hId, seat: sId, direction: newDir });
+      save();
+      render();
+      renderSheet();
+      toast("Seat " + shortSeat(L, hId, sId) + " facing " + DIR_META[newDir].short);
+    }
+  })();break;
   case "editStudent":(function(){
     var st=stuById(v);
     openSheet({
@@ -1885,6 +2073,7 @@ document.addEventListener("click",function(e){
       id:st.id,
       d:{
         name:st.name,phone:st.phone,parent:st.parent,exam:st.exam,shift:st.shift,
+        bookingType:st.bookingType||"monthly",
         planId:st.planId,startTime:st.startTime,endTime:st.endTime,
         hall:st.hall,seat:st.seat,fee:st.fee,joined:st.joined,paidUntil:st.paidUntil
       }
@@ -1990,7 +2179,20 @@ document.addEventListener("click",function(e){
 
   case "newHall":startBuilder(null);break;
   case "editHall":startBuilder(v);break;
-  case "addRow":readBuilder();var b=ui.builder,last=b.rows[b.rows.length-1];b.rows.push({id:uid(),n:last?last.n:10,aisle:last?last.aisle:0});render();break;
+  case "addRow":readBuilder();var b=ui.builder,last=b.rows[b.rows.length-1];b.rows.push({id:uid(),n:last?last.n:10,aisle:last?last.aisle:0,dir:last?(last.dir||"N"):"N",dirs:{}});render();break;
+  case "rotBuilderSeat":(function(){
+    readBuilder();
+    var ri=+el.getAttribute("data-ri"), col=el.getAttribute("data-col");
+    var row=ui.builder && ui.builder.rows[ri];
+    if(!row) return;
+    var cur=seatDir(row,col);
+    var next=DIR_ORDER[(DIR_ORDER.indexOf(cur)+1)%DIR_ORDER.length];
+    row.dirs=row.dirs||{};
+    if(next===(row.dir||"N")) delete row.dirs[String(col)];
+    else row.dirs[String(col)]=next;
+    render();
+    toast("R"+(ri+1)+"-"+col+" facing "+DIR_META[next].short);
+  })();break;
   case "rowN":(function(){readBuilder();var i=+el.getAttribute("data-i"),dd=+el.getAttribute("data-d"),r=ui.builder.rows[i];var nn=r.n+dd;var lm=lockedMax(r.id);if(nn<1)return;if(nn>30){toast("A row can have up to 30 seats");return}if(nn<lm){toast("Seat "+lm+" in this row has a student. Move them first.");return}r.n=nn;if(r.aisle>=nn)r.aisle=0;render()})();break;
   case "rowMv":(function(){readBuilder();var i=+el.getAttribute("data-i"),dd=+el.getAttribute("data-d"),rows=ui.builder.rows,j=i+dd;if(j<0||j>=rows.length)return;var t=rows[i];rows[i]=rows[j];rows[j]=t;render()})();break;
   case "rowDel":(function(){readBuilder();var i=+el.getAttribute("data-i"),r=ui.builder.rows[i];if(lockedMax(r.id)){toast("Students sit in this row. Move them before deleting it.");return}if(ui.builder.rows.length===1){toast("A hall needs at least one row");return}ui.builder.rows.splice(i,1);render()})();break;
@@ -2021,7 +2223,9 @@ document.addEventListener("change", function(e){
     var plan = plans.find(function(p){ return p.id === el.value; });
     if (plan && ui.sheet && ui.sheet.d) {
       ui.sheet.d.planId = plan.id;
-      ui.sheet.d.fee = plan.monthlyPrice || 700;
+      if (ui.sheet.d.bookingType !== "single_day") {
+        ui.sheet.d.fee = plan.monthlyPrice || 700;
+      }
       if (plan.type === "hours") {
         ui.sheet.d.startTime = ui.sheet.d.startTime || "07:00 AM";
         ui.sheet.d.endTime = addHoursToTime(ui.sheet.d.startTime, plan.hours || 8);
@@ -2041,12 +2245,29 @@ document.addEventListener("change", function(e){
     save();
     render();
     commit("Switched property");
+  } else if (el.id === "pub_date") {
+    readReqDraft();
+    ui.pubDate = el.value || today();
+    if (ui.pubSeat) {
+      var curLib = libById(ui.pubSeat.lib);
+      if (curLib && !seatFree(curLib, ui.pubSeat.h, ui.pubSeat.s, ui.pubShift, null, ui.pubDate)) {
+        ui.pubSeat = null;
+      }
+    }
+    render();
   } else if (el.id === "city") {
     ui.city = el.value;
     var g2 = document.getElementById("libgrid");
     if (g2) g2.innerHTML = libCards();
   } else if (el.hasAttribute && el.hasAttribute("data-row-aisle")) {
     readBuilder();
+    render();
+  } else if (el.hasAttribute && el.hasAttribute("data-row-dir")) {
+    var rIdx = +el.getAttribute("data-row-dir");
+    readBuilder();
+    if (ui.builder && ui.builder.rows[rIdx]) {
+      ui.builder.rows[rIdx].dirs = {};
+    }
     render();
   }
 });
@@ -2119,20 +2340,24 @@ document.addEventListener("submit",function(e){
     var phone=g("r_phone").replace(/\D/g,"");
     if(!validPhone(phone))return bad("Please enter a valid 10-digit mobile number.");
     var s=ui.pubSeat, L=libById(s.lib);
+    var isSingleDay = ui.pubDuration === "single_day";
+    var reqFee = isSingleDay ? dayPassPrice(L) : (L.shifts&&L.shifts[ui.pubShift]?L.shifts[ui.pubShift].price:700);
+    var startDate = g("r_start")||(isSingleDay?(ui.pubDate||today()):today());
     var payload={
       libId: L.id,
       hall: s.h,
       seat: s.s,
       shift: ui.pubShift,
+      bookingType: isSingleDay ? "single_day" : "monthly",
       name: g("r_name"),
       phone: phone,
       parent: g("r_parent").replace(/\D/g,""),
       exam: g("r_exam"),
-      start: g("r_start")||today(),
+      start: startDate,
       note: g("r_note"),
-      fee: (L.shifts&&L.shifts[ui.pubShift]?L.shifts[ui.pubShift].price:700)
+      fee: reqFee
     };
-    ui.sent={libId:L.id,hall:s.h,seat:s.s,shift:ui.pubShift,name:g("r_name")};
+    ui.sent={libId:L.id,hall:s.h,seat:s.s,shift:ui.pubShift,bookingType:payload.bookingType,start:startDate,name:g("r_name")};
     syncBackend("create_booking", payload);
     render();
   }
@@ -2207,9 +2432,10 @@ function saveStudent(){
   if(!validPhone(d.phone))return bad("Enter a 10-digit mobile number.");
   if(!d.hall||!d.seat)return bad("No seat selected.");
   var fee=parseInt(String(d.fee).replace(/\D/g,""),10);
-  if(!(fee>0))return bad("Enter monthly fee.");
-  if(!d.joined||!d.paidUntil)return bad("Fill both dates.");
+  if(!(fee>0))return bad("Enter valid fee.");
+  if(!d.joined||!d.paidUntil)return bad("Fill required dates.");
 
+  var isDayPass = d.bookingType === "single_day";
   var plans = ensurePlans(L);
   var plan = planById(L, d.planId);
   var startTime = (plan && plan.type === "hours") ? (d.startTime || "07:00 AM") : "";
@@ -2221,6 +2447,7 @@ function saveStudent(){
     parent:(d.parent||"").replace(/\D/g,"").slice(-10),
     exam:d.exam,
     shift:d.shift||"morning",
+    bookingType:isDayPass?"single_day":"monthly",
     planId:plan?plan.id:"plan_morning",
     startTime:startTime,
     endTime:endTime,
@@ -2228,7 +2455,7 @@ function saveStudent(){
     seat:d.seat,
     fee:fee,
     joined:d.joined,
-    paidUntil:d.paidUntil
+    paidUntil:isDayPass?d.joined:d.paidUntil
   };
 
   if(s.id){
@@ -2245,21 +2472,36 @@ function saveStudent(){
     S.students.push(st);
 
     var realPayDate = d.joined <= today() ? d.joined : today();
-    if(diff(d.paidUntil,d.joined)>0){
-      var months=Math.max(1,Math.round(diff(d.paidUntil,d.joined)/30));
-      S.payments.push({
-        id:uid(),
-        sid:st.id,
-        amount:fee*months,
-        months:months,
-        mode:"Cash",
-        date:realPayDate,
-        type:"full"
-      });
+    if(isDayPass){
+      if(d.dayPaid !== false){
+        S.payments.push({
+          id:uid(),
+          sid:st.id,
+          amount:fee,
+          months:0,
+          mode:"Cash",
+          date:realPayDate,
+          type:"day_pass"
+        });
+      }
+      syncBackend("save_student", Object.assign({property_id:L.id, payment_date:realPayDate, record_day_pass_payment:(d.dayPaid !== false)}, rec));
+    } else {
+      if(diff(d.paidUntil,d.joined)>0){
+        var months=Math.max(1,Math.round(diff(d.paidUntil,d.joined)/30));
+        S.payments.push({
+          id:uid(),
+          sid:st.id,
+          amount:fee*months,
+          months:months,
+          mode:"Cash",
+          date:realPayDate,
+          type:"full"
+        });
+      }
+      syncBackend("save_student", Object.assign({property_id:L.id, payment_date:realPayDate}, rec));
     }
-    syncBackend("save_student", Object.assign({property_id:L.id, payment_date:realPayDate}, rec));
     closeSheet();
-    commit(st.name.split(" ")[0]+" added to "+shortSeat(L,st.hall,st.seat));
+    commit(st.name.split(" ")[0]+(isDayPass?" issued 1-day pass on ":" added to ")+shortSeat(L,st.hall,st.seat));
   }
 }
 
@@ -2268,12 +2510,13 @@ function approveReq(id){
   var seat=(document.getElementById("a_seat")||{}).value,fee=parseInt(((document.getElementById("a_fee")||{}).value||"").replace(/\D/g,""),10),start=(document.getElementById("a_start")||{}).value;
   function bad(m){err.textContent=m;err.hidden=false}
   if(!seat)return bad("No free seat in this shift.");
-  if(!(fee>0))return bad("Enter monthly fee.");
+  if(!(fee>0))return bad("Enter valid fee.");
   if(!start)return bad("Pick a start date.");
 
   var sp=seat.split("|");
   var paid=ui.sheet.paid===true;
   var realPayDate = start <= today() ? start : today();
+  var isDayPass = r.bookingType === "single_day";
 
   var st={
     id:uid(),
@@ -2283,11 +2526,12 @@ function approveReq(id){
     parent:r.parent,
     exam:r.exam,
     shift:r.shift,
+    bookingType:isDayPass?"single_day":"monthly",
     hall:sp[0],
     seat:sp[1],
     fee:fee,
     joined:start,
-    paidUntil:paid?addMonths(start,1):start,
+    paidUntil:isDayPass?start:(paid?addMonths(start,1):start),
     status:"active",
     created:today(),
     partBalance:0
@@ -2295,10 +2539,10 @@ function approveReq(id){
 
   S.students.push(st);
   if(paid){
-    S.payments.push({id:uid(),sid:st.id,amount:fee,months:1,mode:"Cash",date:realPayDate,type:"full"});
+    S.payments.push({id:uid(),sid:st.id,amount:fee,months:(isDayPass?0:1),mode:"Cash",date:realPayDate,type:(isDayPass?"day_pass":"full")});
   }
   r.status="approved";r.hall=sp[0];r.seat=sp[1];
-  syncBackend("approve_booking", {id:id, seat:sp[1], hall:sp[0], fee:fee, start:start, paid:paid, payment_date:realPayDate});
+  syncBackend("approve_booking", {id:id, seat:sp[1], hall:sp[0], fee:fee, start:start, paid:paid, bookingType:st.bookingType, payment_date:realPayDate});
   closeSheet();
   commit("✅ Seat "+shortSeat(L,st.hall,st.seat)+" booked for "+r.name.split(" ")[0]+"!");
 }
@@ -2318,9 +2562,11 @@ function saveLib(){
   L.regFee=parseInt((g("l_regfee")||"0").replace(/\D/g,""),10)||0;
 
   var dpVal = parseInt((g("l_daypass")||"").replace(/\D/g,""),10);
+  L.dayPasses = L.dayPasses || {};
   if(dpVal > 0){
-    L.dayPasses = L.dayPasses || {};
     L.dayPasses["1"] = dpVal;
+  } else {
+    delete L.dayPasses["1"];
   }
 
   L.facilities=[];
@@ -2334,7 +2580,7 @@ function saveHall(){
   readBuilder();
   var b=ui.builder,L=own();
   if(!b.name.trim()){toast("Give hall a name");return}
-  var rows=b.rows.map(function(r){return {id:r.id,n:r.n,aisle:r.aisle&&r.aisle<r.n?r.aisle:0}});
+  var rows=b.rows.map(function(r){return {id:r.id,n:r.n,aisle:r.aisle&&r.aisle<r.n?r.aisle:0,dir:r.dir||"N",dirs:r.dirs||{}}});
   if(b.id){
     var h=hallOf(L,b.id);
     h.name=b.name.trim();h.ac=b.ac;h.rows=rows;ui.hall=h.id;
